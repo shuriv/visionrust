@@ -105,6 +105,7 @@ jobs:
           "src-tauri/sing-box/sing-box-${{ matrix.triple }}" version
 
       - name: Install JS dependencies
+        shell: bash
         run: |
           # The npm registry occasionally returns transient 409/5xx errors
           # mid-install; retry a few times before giving up.

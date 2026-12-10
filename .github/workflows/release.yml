@@ -105,7 +105,15 @@ jobs:
           "src-tauri/sing-box/sing-box-${{ matrix.triple }}" version
 
       - name: Install JS dependencies
-        run: bun install --frozen-lockfile
+        run: |
+          # The npm registry occasionally returns transient 409/5xx errors
+          # mid-install; retry a few times before giving up.
+          for attempt in 1 2 3; do
+            bun install --frozen-lockfile && break
+            echo "bun install attempt $attempt failed — retrying in 10s..."
+            sleep 10
+          done
+          bun install --frozen-lockfile
 
       # --- Tagged push: build installers and publish the GitHub Release ---
       - name: Build and release (Tauri)

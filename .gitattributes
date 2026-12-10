@@ -1,0 +1,20 @@
+# Normalize line endings to LF in the repository (Windows checkouts by
+# contributors otherwise flip every file to CRLF and produce huge diffs).
+* text=auto eol=lf
+
+# Binary files — never normalize
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.dmg binary
+*.exe binary
+*.dll binary
+*.otf binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
+*.zip binary
+*.db binary

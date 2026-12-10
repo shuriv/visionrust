@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 300" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#6b7280"/>
+    </marker>
+  </defs>
+
+  <!-- UI -->
+  <rect x="10" y="90" width="200" height="120" rx="14" fill="#e5e7eb" stroke="#9ca3af"/>
+  <text x="110" y="138" text-anchor="middle" font-size="19" font-weight="600" fill="#111827">Interface</text>
+  <text x="110" y="164" text-anchor="middle" font-size="14" fill="#4b5563">React · Next.js · Zustand</text>
+  <text x="110" y="184" text-anchor="middle" font-size="13" fill="#4b5563">servers · connect · logs</text>
+
+  <!-- Tauri backend -->
+  <rect x="270" y="40" width="250" height="220" rx="14" fill="#e5e7eb" stroke="#9ca3af"/>
+  <text x="395" y="86" text-anchor="middle" font-size="19" font-weight="600" fill="#111827">Tauri backend (Rust)</text>
+  <rect x="292" y="106" width="206" height="40" rx="8" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="395" y="131" text-anchor="middle" font-size="14" fill="#111827">SQLite storage · subscriptions</text>
+  <rect x="292" y="154" width="206" height="40" rx="8" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="395" y="179" text-anchor="middle" font-size="14" fill="#111827">sing-box config generator</text>
+  <rect x="292" y="202" width="206" height="40" rx="8" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="395" y="227" text-anchor="middle" font-size="14" fill="#111827">process lifecycle · supervision</text>
+
+  <!-- sing-box -->
+  <rect x="580" y="90" width="190" height="120" rx="14" fill="#e5e7eb" stroke="#9ca3af"/>
+  <text x="675" y="138" text-anchor="middle" font-size="19" font-weight="600" fill="#111827">sing-box sidecar</text>
+  <text x="675" y="164" text-anchor="middle" font-size="14" fill="#4b5563">v1.14.8 bundled · `check` gate</text>
+  <text x="675" y="184" text-anchor="middle" font-size="13" fill="#4b5563">monitored · killed on exit</text>
+
+  <!-- Network -->
+  <rect x="830" y="90" width="140" height="120" rx="14" fill="#e5e7eb" stroke="#9ca3af"/>
+  <text x="900" y="138" text-anchor="middle" font-size="19" font-weight="600" fill="#111827">TUN → Internet</text>
+  <text x="900" y="164" text-anchor="middle" font-size="14" fill="#4b5563">VLESS · VMess · SS</text>
+  <text x="900" y="184" text-anchor="middle" font-size="13" fill="#4b5563">Trojan · Hysteria2</text>
+
+  <!-- arrows -->
+  <line x1="210" y1="140" x2="264" y2="140" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="264" y1="165" x2="216" y2="165" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="237" y="130" text-anchor="middle" font-size="12" fill="#6b7280">invoke</text>
+  <text x="237" y="190" text-anchor="middle" font-size="12" fill="#6b7280">events</text>
+
+  <line x1="520" y1="150" x2="574" y2="150" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="547" y="140" text-anchor="middle" font-size="12" fill="#6b7280">spawn</text>
+
+  <line x1="770" y1="150" x2="824" y2="150" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="797" y="140" text-anchor="middle" font-size="12" fill="#6b7280">tunnel</text>
+
+  <text x="490" y="292" text-anchor="middle" font-size="13" fill="#6b7280">Browser preview falls back to the Next.js API routes (Prisma/SQLite) — the desktop app always uses the Rust backend.</text>
+</svg>

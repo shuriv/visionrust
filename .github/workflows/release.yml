@@ -1,0 +1,149 @@
+name: Release
+
+# Push a version tag (v1.0.0) to build installers for Windows, macOS and
+# Linux and publish them as a GitHub Release. Manual runs
+# (workflow_dispatch) build the same matrix and upload artifacts without
+# creating a release — use that to smoke-test the pipeline before tagging.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Pinned sing-box version bundled into every installer. Vision requires
+  # >= 1.12; bump deliberately and re-run the config checks in CI.
+  SING_BOX_VERSION: "1.14.8"
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            triple: x86_64-pc-windows-msvc
+            target: ""
+            singbox_asset: windows-amd64
+          - platform: macos-latest
+            triple: aarch64-apple-darwin
+            target: aarch64-apple-darwin
+            singbox_asset: darwin-arm64
+          - platform: macos-latest
+            triple: x86_64-apple-darwin
+            target: x86_64-apple-darwin
+            singbox_asset: darwin-amd64
+          - platform: ubuntu-22.04
+            triple: x86_64-unknown-linux-gnu
+            target: ""
+            singbox_asset: linux-amd64
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      # The static-export build runs `prisma generate`, which expects a
+      # DATABASE_URL even though the desktop app never uses Prisma at
+      # runtime. The committed template is enough for code generation.
+      - name: Prepare .env for prisma generate
+        shell: bash
+        run: cp .env.example .env
+
+      # --- Bundle sing-box as the Tauri externalBin sidecar ---------------
+      # tauri.conf.json declares externalBin ["sing-box/sing-box"], so the
+      # file must exist as src-tauri/sing-box/sing-box-<target-triple>[.exe].
+      - name: Download sing-box (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = $env:SING_BOX_VERSION
+          $asset = "sing-box-$ver-${{ matrix.singbox_asset }}.zip"
+          $url = "https://github.com/SagerNet/sing-box/releases/download/v$ver/$asset"
+          Invoke-WebRequest -Uri $url -OutFile "sing-box.zip" -UseBasicParsing
+          Expand-Archive "sing-box.zip" -DestinationPath "sb-download" -Force
+          $exe = Get-ChildItem "sb-download" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+          New-Item -ItemType Directory -Force "src-tauri/sing-box" | Out-Null
+          Copy-Item $exe.FullName "src-tauri/sing-box/sing-box-${{ matrix.triple }}.exe" -Force
+          & "src-tauri/sing-box/sing-box-${{ matrix.triple }}.exe" version
+
+      - name: Download sing-box (macOS/Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$SING_BOX_VERSION"
+          ASSET="sing-box-${VER}-${{ matrix.singbox_asset }}.tar.gz"
+          URL="https://github.com/SagerNet/sing-box/releases/download/v${VER}/${ASSET}"
+          mkdir -p src-tauri/sing-box sb-download
+          curl -fsSL "$URL" -o sb-download/sing-box.tar.gz
+          tar -xzf sb-download/sing-box.tar.gz -C sb-download
+          BIN="$(find sb-download -name 'sing-box' -type f | head -n1)"
+          cp "$BIN" "src-tauri/sing-box/sing-box-${{ matrix.triple }}"
+          chmod +x "src-tauri/sing-box/sing-box-${{ matrix.triple }}"
+          "src-tauri/sing-box/sing-box-${{ matrix.triple }}" version
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      # --- Tagged push: build installers and publish the GitHub Release ---
+      - name: Build and release (Tauri)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Vision ${{ github.ref_name }}"
+          releaseBody: |
+            Vision — a minimal VLESS VPN client powered by sing-box.
+
+            ## Downloads
+            - **Windows:** NSIS installer `*_x64-setup.exe` (or MSI)
+            - **macOS:** DMG for Apple Silicon (`*_aarch64.dmg`) and Intel (`*_x64.dmg`)
+            - **Linux:** `.deb` / `.AppImage` / `.rpm`
+
+            > Builds are unsigned: Windows SmartScreen may warn
+            > ("More info" → "Run anyway"); on macOS right-click the app →
+            > Open, or run `xattr -cr /Applications/Vision.app`.
+            >
+            > TUN mode requires administrator/root rights — launch Vision
+            > elevated on first connect if prompted by an error.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+
+      # --- Manual run: build only, upload raw artifacts -------------------
+      - name: Build installers (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        run: bunx tauri build ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+
+      - name: Upload artifacts (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vision-${{ matrix.triple }}
+          path: |
+            src-tauri/target/**/release/bundle/**
+          if-no-files-found: error

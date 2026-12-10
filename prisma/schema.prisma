@@ -1,0 +1,56 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Server {
+  id         String   @id @default(cuid())
+  name       String
+  address    String
+  port       Int
+  userId     String
+  uuid       String
+  encryption String   @default("none")
+  network    String   @default("tcp")
+  flow       String   @default("")
+  sni        String   @default("")
+  remarks    String   @default("")
+  isActive   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  configs    Config[]
+  sessions   Session[]
+}
+
+model Config {
+  id          String   @id @default(cuid())
+  name        String
+  serverId    String
+  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  mtu         Int      @default(1420)
+  dnsServers  String   @default("1.1.1.1,8.8.8.8")
+  routing     String   @default("bypass-lan")
+  autoConnect Boolean  @default(false)
+  killSwitch  Boolean  @default(true)
+  splitTunnel Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  serverId     String
+  server       Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  connectedAt  DateTime @default(now())
+  disconnected DateTime?
+  uploadBytes  Int      @default(0)
+  downloadBytes Int     @default(0)
+  durationSec  Int      @default(0)
+}

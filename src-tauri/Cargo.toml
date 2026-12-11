@@ -1,6 +1,6 @@
 [package]
 name = "vision"
-version = "1.0.0"
+version = "1.0.1"
 description = "Vision — A minimal VLESS VPN client"
 authors = ["@shur1v"]
 edition = "2021"

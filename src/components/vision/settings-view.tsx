@@ -41,7 +41,7 @@ import { Button } from '@/components/ui/button'
 // ---------------------------------------------------------------------------
 
 /** App version shown in About — keep in sync with package.json/tauri.conf. */
-const APP_VERSION = '1.0.0'
+const APP_VERSION = '1.0.1'
 
 /**
  * Loose shape of a server row read from an imported JSON file. All fields

@@ -1,38 +1,27 @@
-// vpn.rs — sing-box process lifecycle management.
-//
-// The Rust backend spawns sing-box as a child process with a generated JSON
-// config, drains its stdout/stderr into a log buffer + Tauri events, and
-// supervises it: if sing-box exits unexpectedly (bad config, missing TUN
-// privileges, server unreachable) the VPN state is cleaned up, the session
-// is closed, the config file (which contains credentials) is deleted, and
-// the frontend is notified via the "vpn-status-changed" event. A spawn
-// that merely starts is never reported as "connected" by itself — the
-// config is validated with `sing-box check` first.
-//
-// Log lines from sing-box are:
-//   1. Stored in a ring buffer (LogBuffer, managed as Tauri state)
-//   2. Emitted as Tauri events ("singbox-log") for the frontend to display
+// vpn.rs — sing-box process lifecycle, Clash API live traffic streaming,
+// failsafe system proxy cleanup, and Auto-Switch Fastest Server engine.
 
 use std::io::{BufRead, BufReader, Read};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::config::{generate_singbox_config, Protocol};
+use crate::config::{generate_singbox_config_with_options, GenerateOptions, Protocol};
 use crate::storage;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-/// CREATE_NO_WINDOW: never flash a console window for sing-box.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Maximum number of log lines to keep in the buffer.
-const MAX_LOG_LINES: usize = 500;
+const MAX_LOG_LINES: usize = 600;
 
-/// A ring buffer of recent sing-box log lines, shared as Tauri state.
+/// Ring buffer of recent sing-box log lines, shared as Tauri state.
 pub struct LogBuffer {
     pub lines: Mutex<Vec<String>>,
 }
@@ -45,54 +34,121 @@ impl Default for LogBuffer {
     }
 }
 
-/// Push a log line to the buffer + emit it as a Tauri event.
-fn push_log(app: &AppHandle, buffer: &LogBuffer, line: &str) {
+pub fn push_log(app: &AppHandle, buffer: &LogBuffer, line: &str) {
     let timestamped = format!("[{}] {}", chrono::Local::now().format("%H:%M:%S"), line);
-
-    let mut lines_guard = match buffer.lines.lock() {
-        Ok(g) => g,
-        Err(e) => e.into_inner(),
-    };
     {
-        let lines = &mut *lines_guard;
+        let mut lines = buffer.lines.lock().unwrap_or_else(|e| e.into_inner());
         lines.push(timestamped.clone());
         if lines.len() > MAX_LOG_LINES {
             let drain = lines.len() - MAX_LOG_LINES;
             lines.drain(..drain);
         }
     }
-    drop(lines_guard);
-
     let _ = app.emit("singbox-log", &timestamped);
 }
 
-/// Holds the running sing-box child process + metadata about the active
-/// session. Guarded by a Mutex so Tauri commands can access it safely.
-/// `generation` increments on every connect; the monitor thread only
-/// performs exit cleanup when its generation is still current.
+/// Lock-free accumulated byte counters for the active session.
+pub struct TrafficTotals {
+    pub total_upload: AtomicU64,
+    pub total_download: AtomicU64,
+    pub up_bps: AtomicU64,
+    pub down_bps: AtomicU64,
+}
+
+impl Default for TrafficTotals {
+    fn default() -> Self {
+        Self {
+            total_upload: AtomicU64::new(0),
+            total_download: AtomicU64::new(0),
+            up_bps: AtomicU64::new(0),
+            down_bps: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Active VPN session state guarded by a Mutex (never held across slow I/O).
 pub struct VpnState {
+    pub active: bool,
     pub child: Option<Arc<Mutex<Child>>>,
     pub generation: u64,
     pub server_id: Option<String>,
+    pub server_name: Option<String>,
     pub session_id: Option<String>,
     pub connected_at: Option<u64>,
     pub config_path: Option<PathBuf>,
+    pub connection_mode: String,
+    pub mixed_port: u16,
+    pub traffic: Arc<TrafficTotals>,
+    pub cancel_flag: Arc<AtomicBool>,
 }
 
 impl Default for VpnState {
     fn default() -> Self {
         Self {
+            active: false,
             child: None,
             generation: 0,
             server_id: None,
+            server_name: None,
             session_id: None,
             connected_at: None,
             config_path: None,
+            connection_mode: "proxy".to_string(),
+            mixed_port: crate::config::DEFAULT_MIXED_PORT,
+            traffic: Arc::new(TrafficTotals::default()),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
-/// Rust target triple for the bundled sing-box sidecar name.
+#[derive(serde::Serialize, Clone)]
+pub struct VpnStatus {
+    pub connected: bool,
+    pub server_id: Option<String>,
+    pub server_name: Option<String>,
+    pub session_id: Option<String>,
+    pub connected_at: Option<u64>,
+    pub connection_mode: String,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub up_bps: u64,
+    pub down_bps: u64,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct TrafficEvent {
+    pub up_bps: u64,
+    pub down_bps: u64,
+    pub total_upload: u64,
+    pub total_download: u64,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct AutoSwitchEvent {
+    pub from_name: String,
+    pub to_id: String,
+    pub to_name: String,
+    pub from_ms: Option<u64>,
+    pub to_ms: u64,
+    pub reason: String,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct ConnectFastestResult {
+    pub server_id: String,
+    pub server_name: String,
+    pub latency_ms: u64,
+    pub session_id: String,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct SystemInfo {
+    pub platform: String,
+    pub arch: String,
+    pub is_elevated: bool,
+    pub singbox_version: Option<String>,
+}
+
 fn target_triple() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "x86_64-pc-windows-msvc",
@@ -105,7 +161,6 @@ fn target_triple() -> &'static str {
     }
 }
 
-/// Bundled sidecar file name, e.g. `sing-box-x86_64-pc-windows-msvc.exe`.
 fn sidecar_name() -> String {
     let triple = target_triple();
     if triple.is_empty() {
@@ -115,15 +170,6 @@ fn sidecar_name() -> String {
     }
 }
 
-/// Returns the path to the sing-box binary.
-///
-/// Resolution order:
-///   1. Tauri resource dir (where externalBin/resources are bundled)
-///   2. Next to the executable (externalBin placement)
-///   3. Dev-only: src-tauri/sing-box/ in the source tree, gated behind
-///      debug_assertions so release builds can never execute a stale
-///      developer-local binary via a baked-in absolute path
-///   4. `sing-box` on PATH
 pub fn singbox_binary_path(app: &AppHandle) -> Result<PathBuf, String> {
     let sidecar = sidecar_name();
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -184,9 +230,58 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Pick an ephemeral free localhost port for sing-box's Clash API controller.
+fn pick_ephemeral_port() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Cannot allocate Clash API port: {}", e))?;
+    listener
+        .local_addr()
+        .map(|a| a.port())
+        .map_err(|e| format!("Cannot read allocated port: {}", e))
+}
+
+/// Detect whether the process runs with Administrator (Windows) or root (Unix) privileges.
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("net");
+        cmd.args(["session"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd.status().map(|s| s.success()).unwrap_or(false)
+    }
+    #[cfg(all(unix, not(target_os = "android"), not(target_os = "ios")))]
+    {
+        Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim() == "0")
+            .unwrap_or(false)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        true
+    }
+}
+
+#[tauri::command]
+pub fn get_system_info(app: AppHandle) -> SystemInfo {
+    let sb_ver = singbox_binary_path(&app)
+        .ok()
+        .and_then(|b| check_singbox_version(&b).ok());
+    SystemInfo {
+        platform: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        is_elevated: is_elevated(),
+        singbox_version: sb_ver,
+    }
+}
+
 fn write_config_file(path: &Path, contents: &str) -> Result<(), String> {
-    // Config files contain plaintext credentials: restrict permissions
-    // on Unix (0600). Windows ACLs on the per-user app dir apply there.
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -208,7 +303,6 @@ fn write_config_file(path: &Path, contents: &str) -> Result<(), String> {
     }
 }
 
-/// Run a short-lived sing-box invocation and capture its output.
 fn run_capture(bin: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args).stdin(Stdio::null());
@@ -218,15 +312,13 @@ fn run_capture(bin: &Path, args: &[&str]) -> Result<std::process::Output, String
         .map_err(|e| format!("Failed to run {} {:?}: {}", bin.display(), args, e))
 }
 
-/// Verify the bundled sing-box is new enough for the generated config
-/// format (DNS servers, rule-sets — requires >= 1.12). Returns the version.
 fn check_singbox_version(bin: &Path) -> Result<String, String> {
     let out = run_capture(bin, &["version"])?;
     let text = String::from_utf8_lossy(&out.stdout);
     let first = text.lines().next().unwrap_or("").trim();
     let version = first
         .strip_prefix("sing-box version ")
-        .ok_or_else(|| format!("Cannot determine sing-box version from {:?} — is this really sing-box?", first))?;
+        .ok_or_else(|| format!("Cannot determine sing-box version from {:?}", first))?;
     let parts: Vec<u32> = version
         .split('.')
         .map(|p| {
@@ -239,16 +331,13 @@ fn check_singbox_version(bin: &Path) -> Result<String, String> {
         .collect();
     if parts.len() < 2 || (parts[0], parts[1]) < (1, 12) {
         return Err(format!(
-            "sing-box {} is too old — Vision requires sing-box >= 1.12. \
-             Please update the bundled sing-box binary.",
+            "sing-box {} is too old — Vision requires sing-box >= 1.12.",
             version
         ));
     }
     Ok(version.to_string())
 }
 
-/// Validate a generated config with `sing-box check` before spawning, so a
-/// bad config surfaces as a connect error instead of a fake "connected".
 fn check_config(bin: &Path, config_path: &Path) -> Result<(), String> {
     let cfg = config_path.to_string_lossy().to_string();
     let out = run_capture(bin, &["check", "-c", &cfg])?;
@@ -265,22 +354,83 @@ fn check_config(bin: &Path, config_path: &Path) -> Result<(), String> {
         .cloned()
         .collect::<Vec<_>>()
         .join(" | ");
-    Err(format!("sing-box rejected the generated config: {}", summary))
+    Err(format!("sing-box rejected config: {}", summary))
 }
 
-#[derive(serde::Serialize, Clone)]
-pub struct VpnStatus {
-    pub connected: bool,
-    pub server_id: Option<String>,
-    pub session_id: Option<String>,
-    pub connected_at: Option<u64>,
+/// Failsafe OS proxy cleanup on Windows so killing sing-box never strands the
+/// system with a dead `127.0.0.1:<mixed_port>` HTTP/SOCKS proxy.
+#[cfg(windows)]
+fn cleanup_system_proxy(mixed_port: u16) {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let expected = format!("127.0.0.1:{}", mixed_port);
+    let mut query = Command::new("reg");
+    query
+        .args(["query", key, "/v", "ProxyServer"])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Ok(out) = query.output() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout.contains(&expected) {
+            let mut disable = Command::new("reg");
+            disable
+                .args(["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            let _ = disable.status();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn cleanup_system_proxy(_mixed_port: u16) {
+    // On macOS/Linux, graceful SIGTERM allows sing-box itself to cleanly unset
+    // networksetup / gsettings proxy before exit.
+}
+
+/// Gracefully stop a child process (SIGTERM on Unix with 1.5s grace, then SIGKILL).
+fn stop_and_wait(child: &Arc<Mutex<Child>>, mixed_port: u16, was_proxy_mode: bool) {
+    let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(guard.try_wait(), Ok(Some(_))) {
+        if was_proxy_mode {
+            cleanup_system_proxy(mixed_port);
+        }
+        return;
+    }
+
+    #[cfg(unix)]
+    {
+        let pid = guard.id();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < deadline {
+            if matches!(guard.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    let _ = guard.kill();
+    let _ = guard.wait();
+
+    if was_proxy_mode {
+        cleanup_system_proxy(mixed_port);
+    }
 }
 
 fn emit_status(app: &AppHandle, status: &VpnStatus) {
     let _ = app.emit("vpn-status-changed", status);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::tray::refresh_tray(app);
 }
 
-/// Drain a child pipe line-by-line into the log buffer + events.
 fn spawn_reader<R: Read + Send + 'static>(reader: R, app: AppHandle, is_stderr: bool) {
     std::thread::spawn(move || {
         let br = BufReader::new(reader);
@@ -301,9 +451,207 @@ fn spawn_reader<R: Read + Send + 'static>(reader: R, app: AppHandle, is_stderr: 
     });
 }
 
-/// Monitor thread body: wait for sing-box to exit, then (if this
-/// generation is still current) clean up state/session/config and
-/// notify the frontend.
+/// Stream live bandwidth (`{"up":..., "down":...}`) from sing-box's Clash API.
+fn spawn_traffic_poller(
+    app: AppHandle,
+    clash_addr: String,
+    clash_secret: String,
+    traffic: Arc<TrafficTotals>,
+    cancel_flag: Arc<AtomicBool>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .no_proxy()
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let url = format!("http://{}/traffic", clash_addr);
+
+        while !cancel_flag.load(Ordering::Relaxed) {
+            let req = client
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", clash_secret))
+                .send()
+                .await;
+
+            match req {
+                Ok(mut resp) if resp.status().is_success() => {
+                    let mut buf = String::new();
+                    while !cancel_flag.load(Ordering::Relaxed) {
+                        match resp.chunk().await {
+                            Ok(Some(chunk)) => {
+                                buf.push_str(&String::from_utf8_lossy(&chunk));
+                                while let Some(nl) = buf.find('\n') {
+                                    let line = buf[..nl].trim().to_string();
+                                    buf.drain(..=nl);
+                                    if line.is_empty() {
+                                        continue;
+                                    }
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                                        let up = v.get("up").and_then(|x| x.as_u64()).unwrap_or(0);
+                                        let down = v.get("down").and_then(|x| x.as_u64()).unwrap_or(0);
+                                        traffic.up_bps.store(up, Ordering::Relaxed);
+                                        traffic.down_bps.store(down, Ordering::Relaxed);
+                                        let total_up = traffic.total_upload.fetch_add(up, Ordering::Relaxed) + up;
+                                        let total_down = traffic.total_download.fetch_add(down, Ordering::Relaxed) + down;
+                                        let _ = app.emit(
+                                            "vpn-traffic",
+                                            &TrafficEvent {
+                                                up_bps: up,
+                                                down_bps: down,
+                                                total_upload: total_up,
+                                                total_download: total_down,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                _ => {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                }
+            }
+        }
+    });
+}
+
+/// Background Auto-Switch Watchdog: monitors latency of the active server and
+/// seamlessly fails over or switches to a significantly faster server.
+fn spawn_auto_switch_watchdog(
+    app: AppHandle,
+    generation: u64,
+    active_server_id: String,
+    cancel_flag: Arc<AtomicBool>,
+) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let settings = storage::load_app_settings(&app);
+            let interval = Duration::from_secs(settings.auto_switch_interval_sec.max(15) as u64);
+            // Sleep in 1s chunks so cancellation stops promptly.
+            let mut slept = Duration::ZERO;
+            while slept < interval {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                slept += Duration::from_secs(1);
+            }
+
+            if cancel_flag.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let settings = storage::load_app_settings(&app);
+            if !settings.auto_switch {
+                continue;
+            }
+
+            // Confirm we are still on the same active connection generation.
+            let still_current = app
+                .try_state::<Mutex<VpnState>>()
+                .and_then(|s| s.lock().ok().map(|v| v.active && v.generation == generation))
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+
+            let Ok(servers) = storage::list_servers_internal(&app) else {
+                continue;
+            };
+            if servers.len() < 2 {
+                continue;
+            }
+
+            // Probe all servers in parallel.
+            let Ok(pings) = storage::ping_all_servers(app.clone()).await else {
+                continue;
+            };
+
+            if cancel_flag.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let cur_ms = pings
+                .iter()
+                .find(|p| p.id == active_server_id)
+                .and_then(|p| p.latency_ms);
+
+            let best = pings
+                .iter()
+                .filter_map(|p| p.latency_ms.map(|ms| (&p.id, ms)))
+                .min_by_key(|(_, ms)| *ms);
+
+            let Some((best_id, best_ms)) = best else {
+                continue;
+            };
+            if best_id == &active_server_id {
+                continue;
+            }
+
+            // Hysteresis prevents flapping:
+            //   1) Current server unreachable -> immediate failover.
+            //   2) Current latency > threshold AND candidate is at least 25% faster.
+            //   3) Candidate is BOTH >= 35ms lower AND <= 70% of current latency.
+            let reason = match cur_ms {
+                None => Some("failover"),
+                Some(cm) if cm > settings.auto_switch_threshold_ms as u64 && best_ms * 4 < cm * 3 => {
+                    Some("high_latency")
+                }
+                Some(cm) if best_ms + 35 < cm && best_ms * 10 < cm * 7 => Some("faster_server"),
+                _ => None,
+            };
+
+            let Some(reason) = reason else {
+                continue;
+            };
+
+            let from_name = servers
+                .iter()
+                .find(|s| s.id == active_server_id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            let to_name = servers
+                .iter()
+                .find(|s| &s.id == best_id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+
+            if let Some(buf) = app.try_state::<LogBuffer>() {
+                push_log(
+                    &app,
+                    &buf,
+                    &format!(
+                        "Auto-switch ({}): {} ({:?}ms) -> {} ({}ms)",
+                        reason, from_name, cur_ms, to_name, best_ms
+                    ),
+                );
+            }
+
+            let _ = storage::activate_server_internal(&app, best_id);
+            if connect_internal(app.clone(), best_id.clone()).await.is_ok() {
+                let _ = app.emit(
+                    "vpn-auto-switched",
+                    &AutoSwitchEvent {
+                        from_name,
+                        to_id: best_id.clone(),
+                        to_name,
+                        from_ms: cur_ms,
+                        to_ms: best_ms,
+                        reason: reason.to_string(),
+                    },
+                );
+            }
+            // This generation has now been superseded; the new connection spawns its own watchdog.
+            return;
+        }
+    });
+}
+
 fn spawn_monitor(app: AppHandle, child: Arc<Mutex<Child>>, generation: u64) {
     std::thread::spawn(move || {
         let status_note = loop {
@@ -325,24 +673,34 @@ fn cleanup_after_exit(app: &AppHandle, generation: u64, status_note: &str) {
     let Some(state) = app.try_state::<Mutex<VpnState>>() else {
         return;
     };
-    let (session_id, connected_at, config_path, server_id) = {
+    let (session_id, connected_at, config_path, server_id, server_name, mode, mixed_port, traffic) = {
         let mut vpn = state.lock().unwrap_or_else(|e| e.into_inner());
-        if vpn.generation != generation || vpn.session_id.is_none() {
-            // Superseded by a newer connection, or already cleaned up
-            // by an explicit disconnect.
+        if vpn.generation != generation || !vpn.active {
             return;
         }
+        vpn.active = false;
         vpn.child = None;
+        vpn.cancel_flag.store(true, Ordering::Relaxed);
         (
             vpn.session_id.take(),
             vpn.connected_at.take(),
             vpn.config_path.take(),
             vpn.server_id.take(),
+            vpn.server_name.take(),
+            vpn.connection_mode.clone(),
+            vpn.mixed_port,
+            vpn.traffic.clone(),
         )
     };
 
+    if mode == "proxy" {
+        cleanup_system_proxy(mixed_port);
+    }
+
+    let up = traffic.total_upload.load(Ordering::Relaxed);
+    let down = traffic.total_download.load(Ordering::Relaxed);
     if let (Some(sid), Some(started)) = (&session_id, connected_at) {
-        let _ = storage::close_session(app, sid, now_secs().saturating_sub(started), 0, 0);
+        let _ = storage::close_session(app, sid, now_secs().saturating_sub(started), up, down);
     }
     if let Some(path) = &config_path {
         let _ = std::fs::remove_file(path);
@@ -352,9 +710,7 @@ fn cleanup_after_exit(app: &AppHandle, generation: u64, status_note: &str) {
             app,
             &buf,
             &format!(
-                "sing-box exited unexpectedly ({}). The tunnel is DOWN. \
-                 Common causes: administrator rights missing for TUN, \
-                 unreachable server, or rejected credentials — see lines above.",
+                "sing-box exited unexpectedly ({}). The tunnel is DOWN.",
                 status_note
             ),
         );
@@ -364,92 +720,147 @@ fn cleanup_after_exit(app: &AppHandle, generation: u64, status_note: &str) {
         &VpnStatus {
             connected: false,
             server_id,
+            server_name,
             session_id,
             connected_at,
+            connection_mode: mode,
+            upload_bytes: up,
+            download_bytes: down,
+            up_bps: 0,
+            down_bps: 0,
         },
     );
 }
 
-/// Kill a child and reap it (kill is forceful on all platforms for
-/// Child::kill, so the blocking wait afterwards cannot hang on the
-/// process itself).
-fn kill_and_wait(child: &Arc<Mutex<Child>>) {
-    let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(guard.try_wait(), Ok(Some(_))) {
-        return;
-    }
-    let _ = guard.kill();
-    let _ = guard.wait();
-}
+/// Disconnect cleanly without holding the state lock during blocking stop/reap.
+pub fn disconnect_internal(app: &AppHandle) -> Result<(), String> {
+    let Some(state) = app.try_state::<Mutex<VpnState>>() else {
+        return Ok(());
+    };
+    let (child, session_id, connected_at, config_path, server_id, server_name, mode, mixed_port, traffic) = {
+        let mut vpn = state.lock().unwrap_or_else(|e| e.into_inner());
+        vpn.active = false;
+        vpn.cancel_flag.store(true, Ordering::Relaxed);
+        (
+            vpn.child.take(),
+            vpn.session_id.take(),
+            vpn.connected_at.take(),
+            vpn.config_path.take(),
+            vpn.server_id.take(),
+            vpn.server_name.take(),
+            vpn.connection_mode.clone(),
+            vpn.mixed_port,
+            vpn.traffic.clone(),
+        )
+    };
 
-/// Disconnect holding the state lock. Clears state first so the monitor
-/// thread's exit cleanup becomes a no-op, then kills + reaps, closes the
-/// session, and deletes the credential-bearing config file.
-fn disconnect_locked(
-    app: &AppHandle,
-    vpn: &mut VpnState,
-    log_buffer: &LogBuffer,
-) -> Result<(), String> {
-    let child = vpn.child.take();
-    let session_id = vpn.session_id.take();
-    let connected_at = vpn.connected_at.take();
-    let config_path = vpn.config_path.take();
-    let server_id = vpn.server_id.take();
+    #[cfg(target_os = "android")]
+    {
+        let _ = crate::android_vpn::stop_android_vpn(app);
+    }
 
     if let Some(child) = child {
-        kill_and_wait(&child);
-        push_log(app, log_buffer, "sing-box process stopped.");
+        stop_and_wait(&child, mixed_port, mode == "proxy");
+        if let Some(buf) = app.try_state::<LogBuffer>() {
+            push_log(app, &buf, "sing-box process stopped cleanly.");
+        }
+    } else if mode == "proxy" {
+        cleanup_system_proxy(mixed_port);
     }
+
+    let up = traffic.total_upload.load(Ordering::Relaxed);
+    let down = traffic.total_download.load(Ordering::Relaxed);
     if let (Some(sid), Some(started)) = (&session_id, connected_at) {
-        let _ = storage::close_session(app, sid, now_secs().saturating_sub(started), 0, 0);
+        let _ = storage::close_session(app, sid, now_secs().saturating_sub(started), up, down);
     }
     if let Some(path) = &config_path {
         let _ = std::fs::remove_file(path);
     }
+
     emit_status(
         app,
         &VpnStatus {
             connected: false,
             server_id,
+            server_name,
             session_id,
             connected_at,
+            connection_mode: mode,
+            upload_bytes: up,
+            download_bytes: down,
+            up_bps: 0,
+            down_bps: 0,
         },
     );
     Ok(())
 }
 
-/// Best-effort kill of a running sing-box. Called from the app exit
-/// handler so closing the window never orphans a TUN process.
+/// Clean shutdown called on app exit — stops sing-box, restores proxy, closes
+/// the DB session with real byte totals, and deletes the credential config file.
 pub fn shutdown(app: &AppHandle) {
-    let Some(state) = app.try_state::<Mutex<VpnState>>() else {
-        return;
+    let _ = disconnect_internal(app);
+}
+
+/// Wait until sing-box's Clash API `/version` responds 200 OK or the child exits early.
+async fn wait_for_singbox_ready(
+    child: &Arc<Mutex<Child>>,
+    clash_addr: &str,
+    clash_secret: &str,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(250))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("http://{}/version", clash_addr);
+
+    for _ in 0..36 {
+        // Check if sing-box crashed right after launch
+        let exited = {
+            let mut g = child.lock().unwrap_or_else(|e| e.into_inner());
+            g.try_wait()
+        };
+        if let Ok(Some(status)) = exited {
+            return Err(format!(
+                "sing-box exited immediately ({}). Check Statistics -> Logs for details \
+                 (in TUN mode, Administrator/root privileges are required; try System Proxy mode).",
+                status
+            ));
+        }
+
+        if let Ok(resp) = client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", clash_secret))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Even if Clash API was slow on a loaded system, verify the process is still alive.
+    let alive = {
+        let mut g = child.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(g.try_wait(), Ok(None))
     };
-    let mut vpn = state.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(child) = vpn.child.take() {
-        kill_and_wait(&child);
+    if alive {
+        Ok(())
+    } else {
+        Err("sing-box exited during startup. Check Statistics -> Logs.".to_string())
     }
 }
 
-/// Start sing-box with a config generated from the given server.
-#[tauri::command]
-pub fn vpn_connect(
-    app: AppHandle,
-    state: tauri::State<'_, Mutex<VpnState>>,
-    log_buffer: tauri::State<'_, LogBuffer>,
-    server_id: String,
-) -> Result<String, String> {
-    let mut vpn = state.lock().map_err(|e| e.to_string())?;
-
-    if vpn.child.is_some() {
-        disconnect_locked(&app, &mut vpn, &log_buffer)?;
-    }
+/// Core async connect implementation (callable from frontend command, tray, and auto-switch).
+pub async fn connect_internal(app: AppHandle, server_id: String) -> Result<String, String> {
+    // Disconnect any active tunnel cleanly first (no mutex held during wait).
+    let _ = disconnect_internal(&app);
 
     let mut server = storage::get_server(&app, &server_id)?;
+    let settings = storage::load_app_settings(&app);
 
-    // Apply the effective per-server config (most recently saved), if any:
-    // MTU/DNS/routing override the server row; split-tunnel forces the
-    // private-LAN bypass even in global mode; kill-switch maps to the
-    // TUN strict_route flag applied after generation below.
     let mut kill_switch_override: Option<bool> = None;
     if let Some(cfg) = storage::effective_config(&app, &server_id) {
         if cfg.mtu >= 576 {
@@ -467,168 +878,324 @@ pub fn vpn_connect(
         kill_switch_override = Some(cfg.kill_switch);
     }
 
-    push_log(
-        &app,
-        &log_buffer,
-        &format!(
-            "Connecting to {} ({}:{})...",
-            server.name, server.address, server.port
-        ),
-    );
+    let log_buf = app.try_state::<LogBuffer>();
+    let log = |msg: &str| {
+        if let Some(b) = &log_buf {
+            push_log(&app, b, msg);
+        }
+    };
+
+    log(&format!(
+        "Connecting to {} ({}:{}, mode: {})...",
+        server.name,
+        server.address,
+        server.port,
+        settings.connection_mode.to_uppercase()
+    ));
+
+    if settings.connection_mode == "tun" && !cfg!(target_os = "android") && !is_elevated() {
+        log("WARNING: TUN mode usually requires Administrator/root rights. If connection fails, switch to System Proxy mode or run Vision elevated.");
+    }
     if server.protocol() == Protocol::Hysteria2 && !server.pin_sha256.trim().is_empty() {
-        push_log(
-            &app,
-            &log_buffer,
-            "WARNING: this Hysteria2 server uses pinSHA256 certificate pinning, \
-             which sing-box < 1.15 cannot honour — the pin is NOT enforced. \
-             Prefer servers with a publicly trusted certificate.",
-        );
+        log("WARNING: pinSHA256 certificate pinning is not enforced on sing-box 1.14.");
     }
 
-    let mut config = generate_singbox_config(&server).map_err(|e| {
-        log::error!("Cannot build sing-box config: {}", e);
-        push_log(&app, &log_buffer, &format!("Cannot build sing-box config: {}", e));
-        e
-    })?;
-    if let Some(kill_switch) = kill_switch_override {
-        config["inbounds"][0]["strict_route"] = serde_json::json!(kill_switch);
-    }
+    let clash_port = pick_ephemeral_port()?;
+    let clash_addr = format!("127.0.0.1:{}", clash_port);
+    let clash_secret = uuid::Uuid::new_v4().to_string();
 
     let cfg_dir = config_dir(&app)?;
     let config_path = cfg_dir.join(format!("config-{}.json", server.id));
+    let cache_db_path = cfg_dir.join("cache.db").to_string_lossy().to_string();
 
-    // Remote rule-sets (bypass-cn) need a writable cache file: point it at
-    // the app config dir instead of sing-box's CWD-relative default.
-    if config["route"]["rule_set"].is_array() {
-        config["experimental"]["cache_file"]["enabled"] = serde_json::json!(true);
-        config["experimental"]["cache_file"]["path"] =
-            serde_json::json!(cfg_dir.join("cache.db").to_string_lossy().to_string());
-    }
+    let opts = GenerateOptions {
+        settings: settings.clone(),
+        clash_api: Some((clash_addr.clone(), clash_secret.clone())),
+        cache_db_path: Some(cache_db_path),
+        android_tun_bridge: cfg!(target_os = "android"),
+        kill_switch_override,
+    };
+
+    let config = generate_singbox_config_with_options(&server, &opts).map_err(|e| {
+        log(&format!("Cannot build sing-box config: {}", e));
+        e
+    })?;
     let config_json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     write_config_file(&config_path, &config_json)?;
 
-    let bin = match singbox_binary_path(&app) {
-        Ok(b) => b,
-        Err(e) => {
-            log::error!("{}", e);
+    // --- Android VpnService path ---
+    #[cfg(target_os = "android")]
+    {
+        crate::android_vpn::start_android_vpn(
+            &app,
+            config_path.to_string_lossy().to_string(),
+            settings.mixed_port,
+            server.name.clone(),
+        )?;
+        let session_id = storage::create_session(&app, &server_id)?;
+        let connected_at = now_secs();
+        let traffic = Arc::new(TrafficTotals::default());
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let generation = {
+            let state = app.state::<Mutex<VpnState>>();
+            let mut vpn = state.lock().unwrap_or_else(|e| e.into_inner());
+            vpn.generation += 1;
+            vpn.active = true;
+            vpn.server_id = Some(server_id.clone());
+            vpn.server_name = Some(server.name.clone());
+            vpn.session_id = Some(session_id.clone());
+            vpn.connected_at = Some(connected_at);
+            vpn.config_path = Some(config_path);
+            vpn.connection_mode = "tun".to_string();
+            vpn.mixed_port = settings.mixed_port;
+            vpn.traffic = traffic.clone();
+            vpn.cancel_flag = cancel_flag.clone();
+            vpn.generation
+        };
+        spawn_traffic_poller(app.clone(), clash_addr, clash_secret, traffic, cancel_flag.clone());
+        if settings.auto_switch {
+            spawn_auto_switch_watchdog(app.clone(), generation, server_id.clone(), cancel_flag);
+        }
+        emit_status(
+            &app,
+            &VpnStatus {
+                connected: true,
+                server_id: Some(server_id),
+                server_name: Some(server.name),
+                session_id: Some(session_id.clone()),
+                connected_at: Some(connected_at),
+                connection_mode: "tun".to_string(),
+                upload_bytes: 0,
+                download_bytes: 0,
+                up_bps: 0,
+                down_bps: 0,
+            },
+        );
+        return Ok(session_id);
+    }
+
+    // --- Desktop sidecar path ---
+    #[cfg(not(target_os = "android"))]
+    {
+        let bin = match singbox_binary_path(&app) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = std::fs::remove_file(&config_path);
+                log(&e);
+                return Err(e);
+            }
+        };
+
+        // Run version + config validation on blocking pool so async runtime stays snappy.
+        let bin_clone = bin.clone();
+        let cfg_clone = config_path.clone();
+        let validation = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let ver = check_singbox_version(&bin_clone)?;
+            check_config(&bin_clone, &cfg_clone)?;
+            Ok(ver)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let version = match validation {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_file(&config_path);
+                log(&e);
+                return Err(e);
+            }
+        };
+        log(&format!("sing-box {} validated config OK. Launching...", version));
+
+        let mut cmd = Command::new(&bin);
+        cmd.arg("run")
+            .arg("-c")
+            .arg(&config_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_file(&config_path);
+                let msg = format!("Failed to spawn sing-box: {}", e);
+                log(&msg);
+                return Err(msg);
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        if let Some(out) = stdout {
+            spawn_reader(out, app.clone(), false);
+        }
+        if let Some(err) = stderr {
+            spawn_reader(err, app.clone(), true);
+        }
+
+        let child_arc = Arc::new(Mutex::new(child));
+
+        // Verify sing-box actually initialized its inbounds before reporting Connected!
+        if let Err(e) = wait_for_singbox_ready(&child_arc, &clash_addr, &clash_secret).await {
+            stop_and_wait(&child_arc, settings.mixed_port, settings.connection_mode == "proxy");
             let _ = std::fs::remove_file(&config_path);
-            push_log(&app, &log_buffer, &e);
+            log(&e);
             return Err(e);
         }
-    };
 
-    let version = match check_singbox_version(&bin) {
-        Ok(v) => v,
-        Err(e) => {
-            log::error!("{}", e);
-            let _ = std::fs::remove_file(&config_path);
-            push_log(&app, &log_buffer, &e);
-            return Err(e);
+        let session_id = match storage::create_session(&app, &server_id) {
+            Ok(id) => id,
+            Err(e) => {
+                stop_and_wait(&child_arc, settings.mixed_port, settings.connection_mode == "proxy");
+                let _ = std::fs::remove_file(&config_path);
+                return Err(format!("Failed to record session: {}", e));
+            }
+        };
+
+        let connected_at = now_secs();
+        let traffic = Arc::new(TrafficTotals::default());
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let generation = {
+            let state = app.state::<Mutex<VpnState>>();
+            let mut vpn = state.lock().unwrap_or_else(|e| e.into_inner());
+            vpn.generation += 1;
+            vpn.active = true;
+            vpn.child = Some(child_arc.clone());
+            vpn.server_id = Some(server_id.clone());
+            vpn.server_name = Some(server.name.clone());
+            vpn.session_id = Some(session_id.clone());
+            vpn.connected_at = Some(connected_at);
+            vpn.config_path = Some(config_path);
+            vpn.connection_mode = settings.connection_mode.clone();
+            vpn.mixed_port = settings.mixed_port;
+            vpn.traffic = traffic.clone();
+            vpn.cancel_flag = cancel_flag.clone();
+            vpn.generation
+        };
+
+        spawn_monitor(app.clone(), child_arc, generation);
+        spawn_traffic_poller(
+            app.clone(),
+            clash_addr,
+            clash_secret,
+            traffic,
+            cancel_flag.clone(),
+        );
+        if settings.auto_switch {
+            spawn_auto_switch_watchdog(app.clone(), generation, server_id.clone(), cancel_flag);
         }
-    };
-    push_log(&app, &log_buffer, &format!("Using sing-box {} — validating config...", version));
-    if let Err(e) = check_config(&bin, &config_path) {
-        log::error!("{}", e);
-        let _ = std::fs::remove_file(&config_path);
-        push_log(&app, &log_buffer, &e);
-        return Err(e);
+
+        log(&format!(
+            "Tunnel UP — {} ({} mode, local proxy 127.0.0.1:{}).",
+            server.name,
+            settings.connection_mode.to_uppercase(),
+            settings.mixed_port
+        ));
+
+        emit_status(
+            &app,
+            &VpnStatus {
+                connected: true,
+                server_id: Some(server_id),
+                server_name: Some(server.name),
+                session_id: Some(session_id.clone()),
+                connected_at: Some(connected_at),
+                connection_mode: settings.connection_mode,
+                upload_bytes: 0,
+                download_bytes: 0,
+                up_bps: 0,
+                down_bps: 0,
+            },
+        );
+
+        Ok(session_id)
     }
-    push_log(&app, &log_buffer, "Config OK. Starting sing-box (TUN mode needs administrator/root rights)...");
-
-    let mut cmd = Command::new(&bin);
-    cmd.arg("run")
-        .arg("-c")
-        .arg(&config_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = std::fs::remove_file(&config_path);
-            let msg = format!("Failed to start sing-box: {}", e);
-            log::error!("{}", msg);
-            push_log(&app, &log_buffer, &msg);
-            return Err(msg);
-        }
-    };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child_arc = Arc::new(Mutex::new(child));
-
-    // Session row is created only after sing-box actually started.
-    let session_id = match storage::create_session(&app, &server_id) {
-        Ok(id) => id,
-        Err(e) => {
-            kill_and_wait(&child_arc);
-            let _ = std::fs::remove_file(&config_path);
-            return Err(format!("sing-box started but session could not be created: {}", e));
-        }
-    };
-
-    vpn.generation += 1;
-    let generation = vpn.generation;
-    let connected_at = now_secs();
-    vpn.child = Some(child_arc.clone());
-    vpn.server_id = Some(server_id.clone());
-    vpn.session_id = Some(session_id.clone());
-    vpn.connected_at = Some(connected_at);
-    vpn.config_path = Some(config_path);
-
-    if let Some(out) = stdout {
-        spawn_reader(out, app.clone(), false);
-    }
-    if let Some(err) = stderr {
-        spawn_reader(err, app.clone(), true);
-    }
-    spawn_monitor(app.clone(), child_arc, generation);
-
-    push_log(
-        &app,
-        &log_buffer,
-        "sing-box started. If the tunnel does not come up, the sing-box log lines above will say why (usually: missing administrator rights for the TUN interface).",
-    );
-    emit_status(
-        &app,
-        &VpnStatus {
-            connected: true,
-            server_id: Some(server_id),
-            session_id: Some(session_id.clone()),
-            connected_at: Some(connected_at),
-        },
-    );
-
-    Ok(session_id)
 }
 
-/// Stop sing-box and close the session.
+/// Ping all servers in parallel, activate the fastest reachable server, and connect!
+pub async fn connect_fastest_internal(app: AppHandle) -> Result<ConnectFastestResult, String> {
+    let servers = storage::list_servers_internal(&app)?;
+    if servers.is_empty() {
+        return Err("No servers configured. Add a server or subscription first.".to_string());
+    }
+
+    if let Some(buf) = app.try_state::<LogBuffer>() {
+        push_log(
+            &app,
+            &buf,
+            &format!("Auto-select: testing latency across {} servers...", servers.len()),
+        );
+    }
+
+    let pings = storage::ping_all_servers(app.clone()).await?;
+    let best = pings
+        .iter()
+        .filter_map(|p| p.latency_ms.map(|ms| (&p.id, ms)))
+        .min_by_key(|(_, ms)| *ms)
+        .ok_or_else(|| "All servers timed out or are unreachable.".to_string())?;
+
+    let (best_id, best_ms) = best;
+    let best_name = servers
+        .iter()
+        .find(|s| &s.id == best_id)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| best_id.clone());
+
+    storage::activate_server_internal(&app, best_id)?;
+    let session_id = connect_internal(app.clone(), best_id.clone()).await?;
+
+    Ok(ConnectFastestResult {
+        server_id: best_id.clone(),
+        server_name: best_name,
+        latency_ms: best_ms,
+        session_id,
+    })
+}
+
+// ===========================================================================
+// Tauri Commands
+// ===========================================================================
+
 #[tauri::command]
-pub fn vpn_disconnect(
-    app: AppHandle,
-    state: tauri::State<'_, Mutex<VpnState>>,
-    log_buffer: tauri::State<'_, LogBuffer>,
-) -> Result<(), String> {
-    let mut vpn = state.lock().map_err(|e| e.to_string())?;
-    push_log(&app, &log_buffer, "Disconnecting...");
-    disconnect_locked(&app, &mut vpn, &log_buffer)
+pub async fn vpn_connect(app: AppHandle, server_id: String) -> Result<String, String> {
+    connect_internal(app, server_id).await
 }
 
-/// Get the current VPN status.
+#[tauri::command]
+pub async fn vpn_connect_fastest(app: AppHandle) -> Result<ConnectFastestResult, String> {
+    connect_fastest_internal(app).await
+}
+
+#[tauri::command]
+pub async fn vpn_disconnect(app: AppHandle) -> Result<(), String> {
+    if let Some(buf) = app.try_state::<LogBuffer>() {
+        push_log(&app, &buf, "Disconnecting...");
+    }
+    tokio::task::spawn_blocking(move || disconnect_internal(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn vpn_status(state: tauri::State<'_, Mutex<VpnState>>) -> Result<VpnStatus, String> {
     let vpn = state.lock().map_err(|e| e.to_string())?;
     Ok(VpnStatus {
-        connected: vpn.child.is_some(),
+        connected: vpn.active,
         server_id: vpn.server_id.clone(),
+        server_name: vpn.server_name.clone(),
         session_id: vpn.session_id.clone(),
         connected_at: vpn.connected_at,
+        connection_mode: vpn.connection_mode.clone(),
+        upload_bytes: vpn.traffic.total_upload.load(Ordering::Relaxed),
+        download_bytes: vpn.traffic.total_download.load(Ordering::Relaxed),
+        up_bps: vpn.traffic.up_bps.load(Ordering::Relaxed),
+        down_bps: vpn.traffic.down_bps.load(Ordering::Relaxed),
     })
 }
 
-/// Get recent log lines from the buffer.
 #[tauri::command]
 pub fn get_logs(log_buffer: tauri::State<'_, LogBuffer>) -> Result<Vec<String>, String> {
     let lines = log_buffer
@@ -639,7 +1206,6 @@ pub fn get_logs(log_buffer: tauri::State<'_, LogBuffer>) -> Result<Vec<String>, 
     Ok(lines)
 }
 
-/// Clear the log buffer.
 #[tauri::command]
 pub fn clear_logs(log_buffer: tauri::State<'_, LogBuffer>) -> Result<(), String> {
     let mut lines = log_buffer

@@ -528,4 +528,37 @@ bun run tauri:build
 
 ---
 
+## Building for Android (APK & Google Play AAB)
+
+Vision uses Tauri v2 Mobile with a native Kotlin `VisionVpnService` (`VpnService` + `hev-socks5-tunnel.aar` + `libsingbox.so`) in `src-tauri/android-overlay/`.
+
+### Prerequisites
+- Java 17 (Temurin)
+- Android SDK + NDK 27 (`ANDROID_HOME`, `NDK_HOME`)
+- Rust Android targets: `rustup target add aarch64-linux-android armv7-linux-androideabi`
+
+### Steps
+```bash
+# 1. Initialize Tauri Android scaffold and apply Vision's VpnService overlay
+bunx tauri android init --ci
+node scripts/setup-android.mjs
+
+# 2. Download hev-socks5-tunnel.aar (2.21.0) into:
+#    src-tauri/gen/android/app/libs/hev-socks5-tunnel.aar
+#    and sing-box 1.14.8 android binaries into:
+#    src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libsingbox.so
+#    src-tauri/gen/android/app/src/main/jniLibs/armeabi-v7a/libsingbox.so
+
+# 3. Build universal APK + Play Store AAB
+bunx tauri android build --ci --apk --aab --target aarch64 --target armv7
+```
+
+To sign release builds in GitHub Actions with your own Google Play upload keystore, add these repository secrets in **Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64` — base64-encoded `.jks` keystore file
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+---
+
 Built with ❤️ by @shur1v

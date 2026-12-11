@@ -1,56 +1,113 @@
 <div align="center">
 
-<img src="public/logo/vision_logo.svg" alt="Vision logo" width="180">
+<img src="public/logo/vision_logo.svg" alt="Vision VPN Logo" width="160">
 
 # Vision VPN
 
-**A minimal, polished VLESS VPN client for Windows, macOS and Linux — powered by sing-box.**
+**A fast, modern, multi-protocol VPN client for Windows, macOS, Linux, and Android — powered by sing-box.**
 
-[![Latest release](https://img.shields.io/github/v/release/shuriv/visionrust?label=release&color=blue)](https://github.com/shuriv/visionrust/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/shuriv/visionrust?label=release&color=ff6333)](https://github.com/shuriv/visionrust/releases/latest)
+[![CI](https://github.com/shuriv/visionrust/actions/workflows/ci.yml/badge.svg)](https://github.com/shuriv/visionrust/actions/workflows/ci.yml)
 [![Release builds](https://github.com/shuriv/visionrust/actions/workflows/release.yml/badge.svg)](https://github.com/shuriv/visionrust/actions/workflows/release.yml)
-[![Downloads](https://img.shields.io/github/downloads/shuriv/visionrust/total?color=brightgreen)](https://github.com/shuriv/visionrust/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![sing-box](https://img.shields.io/badge/sing--box-1.14.8-orange)](https://github.com/SagerNet/sing-box/releases/tag/v1.14.8)
+[![Downloads](https://img.shields.io/github/downloads/shuriv/visionrust/total?color=22c55e)](https://github.com/shuriv/visionrust/releases)
+[![sing-box](https://img.shields.io/badge/sing--box-1.14.8-ff6333)](https://github.com/SagerNet/sing-box/releases/tag/v1.14.8)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Tauri (Rust) · sing-box sidecar · React + Next.js · SQLite
+`Tauri v2 (Rust)` · `sing-box 1.14.8` · `React 19 + Next.js` · `SQLite` · `Android VpnService`
 
 </div>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Vision VPN — main screen" width="900">
+  <img src="docs/screenshot.png" alt="Vision VPN — Connect screen" width="900">
 </p>
 
-## Features
-
-- **Protocols:** VLESS, VMess, Shadowsocks, Trojan, Hysteria2 (incl. port-hopping ranges)
-- **Transports & security:** TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade · TLS, REALITY, uTLS fingerprints, `allowInsecure`, ALPN
-- **Import:** paste a single URI (`vless://`, `vmess://`, `ss://`, `trojan://`, `hy2://`) or import a whole subscription (base64 URI lists and Xray-core JSON). Re-importing a subscription *replaces* its previous servers instead of duplicating them, and keeps your active server selected.
-- **Routing modes:** `Global`, `Bypass LAN` (default), `Bypass CN` (remote geoip/geosite rule-sets)
-- **Honest connection state:** the config is validated with `sing-box check` and the bundled sing-box version is verified *before* connecting. If sing-box exits unexpectedly, Vision detects it, closes the session, deletes the credential-bearing config and tells you why — it never displays a fake "connected".
-- **DNS done right:** OS DNS (port 53) is hijacked into sing-box's own resolver (`dns.final` over DoH through the proxy), so DNS doesn't leak around the tunnel.
-- **Live sing-box log stream** in the UI, plus a persistent log file for diagnostics.
-- **Session history** with durations and per-period statistics.
-- **RU / EN** interface, light & dark themes.
+---
 
 ## Downloads
 
-| Platform | Installer |
-| :-- | :-- |
-| <img src="docs/icons/windows.svg" alt="Windows" width="18"> **Windows** | `*_x64-setup.exe` (NSIS) or `*_x64_en-US.msi` |
-| <img src="docs/icons/apple.svg" alt="macOS" width="18"> **macOS** | `*_aarch64.dmg` (Apple Silicon) · `*_x64.dmg` (Intel) |
-| <img src="docs/icons/linux.svg" alt="Linux" width="18"> **Linux** | `.deb` · `.AppImage` · `.rpm` |
+| Platform | Package | Status |
+| :--- | :--- | :--- |
+| <img src="docs/icons/windows.svg" alt="Windows" width="18" align="absmiddle">&nbsp; **Windows (x64)** | `*_x64-setup.exe` (NSIS) · `*_x64_en-US.msi` | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
+| <img src="docs/icons/apple.svg" alt="macOS" width="18" align="absmiddle">&nbsp; **macOS (Apple Silicon & Intel)** | `*_aarch64.dmg` · `*_x64.dmg` | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
+| <img src="docs/icons/linux.svg" alt="Linux" width="18" align="absmiddle">&nbsp; **Linux (x64)** | `.deb` · `.AppImage` · `.rpm` | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
+| <img src="docs/icons/android.svg" alt="Android" width="18" align="absmiddle">&nbsp; **Android (arm64 / armv7)** | `Vision-*-android-universal.apk` · `.aab` (Play Store) | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
+| <img src="docs/icons/ios.svg" alt="iOS" width="18" align="absmiddle">&nbsp; **iOS** | Requires Apple Developer `NEPacketTunnelProvider` entitlement | See [iOS notes](#ios-status) |
 
-Grab the latest build from [GitHub Releases](https://github.com/shuriv/visionrust/releases/latest).
+> **First launch notes:**
+> - **No admin needed by default:** Vision defaults to **System Proxy** mode (`127.0.0.1:2080`), which works immediately without Administrator/root rights. Switch to **TUN Mode** in Settings (or the Connect screen pill) for full-device UDP/game tunneling.
+> - **Unsigned desktop builds:** Windows SmartScreen may show a warning (*More info → Run anyway*). On macOS, right-click `Vision.app` → *Open*, or run `xattr -cr /Applications/Vision.app`.
 
-> **Unsigned builds.** Vision is not code-signed yet, so first launch may warn:
-> - **Windows SmartScreen:** *More info → Run anyway*
-> - **macOS Gatekeeper:** right-click the app → *Open*, or run `xattr -cr /Applications/Vision.app`
->
-> **Administrator rights for TUN.** Connecting creates a TUN interface, which requires Administrator on Windows and root on macOS/Linux. If you see an error in the log panel after pressing Connect, relaunch Vision elevated (`Run as administrator` / `sudo` where applicable).
+---
 
-## Quick start (development)
+## Highlights & Features
 
-Prerequisites: [Bun](https://bun.sh) (or Node 20+), [Rust](https://rustup.rs), and a platform toolchain for Tauri (see the [Tauri prerequisites](https://tauri.app/start/prerequisites/)).
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><img src="docs/icons/shield.svg" width="20" align="absmiddle">&nbsp; 7 Modern Protocols</h3>
+      Full native support for <strong>VLESS</strong> (TLS, REALITY, XTLS-Vision), <strong>VMess</strong>, <strong>Shadowsocks</strong> (incl. SIP002 plugins & SS2022), <strong>Trojan</strong>, <strong>Hysteria2</strong> (obfs & port-hopping), <strong>TUIC v5</strong>, and <strong>WireGuard</strong> endpoints.
+    </td>
+    <td width="50%" valign="top">
+      <h3><img src="docs/icons/zap.svg" width="20" align="absmiddle">&nbsp; Auto-Switch Fastest Server</h3>
+      Parallel latency testing across all nodes, one-click <strong>Fastest</strong> connect, and an optional background watchdog that automatically fails over or switches when a significantly faster node is found (with anti-flap hysteresis).
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><img src="docs/icons/tray.svg" width="20" align="absmiddle">&nbsp; System Tray & Native Autostart</h3>
+      Minimize to tray on window close, start minimized, launch at OS startup, single-instance focus restore, GPU shader auto-pause when hidden, and a rich tray menu to toggle VPN, switch servers, routing, or connection mode.
+    </td>
+    <td width="50%" valign="top">
+      <h3><img src="docs/icons/route.svg" width="20" align="absmiddle">&nbsp; Smart Routing & Ad-Block</h3>
+      <strong>Bypass LAN</strong>, <strong>Bypass RU</strong> (RU sites & IPs direct), <strong>Bypass CN</strong>, <strong>Global</strong>, one-click <strong>Ad & Tracker Blocking</strong> (<code>geosite-category-ads-all</code>), IPv6 leak toggle, DoH DNS presets, and custom bypass/proxy domain & CIDR rules.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><img src="docs/icons/activity.svg" width="20" align="absmiddle">&nbsp; Real-Time Traffic & IP Check</h3>
+      Wired directly to sing-box's <strong>Clash API</strong> for live download/upload speeds, real session byte accounting in SQLite, interactive traffic charts, live filterable sing-box logs, and one-click external Exit IP + country check.
+    </td>
+    <td width="50%" valign="top">
+      <h3><img src="docs/icons/qr.svg" width="20" align="absmiddle">&nbsp; Subscriptions, Bulk Import & QR Share</h3>
+      Unified smart import bar (single URI, multi-line paste, base64 lists, Xray JSON, or subscription URLs). Parses <code>subscription-userinfo</code> & <code>profile-title</code> headers for traffic quota bars & expiry dates, plus inline QR code sharing & sing-box JSON preview.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Protocol & Transport Matrix
+
+| Protocol | TCP | WS | gRPC | HTTP/2 | HTTPUpgrade | Special Features |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **VLESS** | ✅ | ✅ | ✅ | ✅ | ✅ | TLS, REALITY (`pbk`/`sid`), `xtls-rprx-vision`, uTLS, ALPN |
+| **VMess** | ✅ | ✅ | ✅ | ✅ | ✅ | AEAD / auto security, TLS, uTLS |
+| **Trojan** | ✅ | ✅ | ✅ | ✅ | ✅ | TLS, uTLS, ALPN |
+| **Shadowsocks** | ✅ | — | — | — | — | SIP002, plain, legacy base64, SS2022, `obfs-local`/`v2ray-plugin` |
+| **Hysteria2** | QUIC | — | — | — | — | Salamander obfs, bandwidth caps, port-hopping ranges |
+| **TUIC v5** | QUIC | — | — | — | — | BBR / Cubic / New Reno, native & QUIC UDP relay, ALPN `h3` |
+| **WireGuard** | UDP | — | — | — | — | Native sing-box 1.12+ `endpoints`, PSK, Cloudflare WARP `reserved` bytes |
+
+> Unsupported Xray-only transports (`xhttp`, `splithttp`, `kcp`) are explicitly rejected with a clear explanation instead of being silently mistranslated.
+
+---
+
+## Architecture
+
+<p align="center">
+  <img src="docs/architecture.svg" alt="Vision VPN v2.0 Architecture" width="960">
+</p>
+
+1. **Frontend (React 19 + Next.js static export)** communicates with the Rust core over Tauri v2 IPC commands & real-time events (`vpn-status-changed`, `vpn-traffic`, `vpn-auto-switched`, `singbox-log`).
+2. **Rust Core (`src-tauri/src/`)** manages SQLite storage (`servers`, `subscriptions`, `configs`, `sessions`, `app_settings`), 7-protocol URI parsing/export, sing-box 1.14 config generation, parallel async latency testing, Auto-Switch watchdog, system tray, and native autostart.
+3. **Desktop Runtime** validates generated JSON with `sing-box check`, spawns the bundled `sing-box` sidecar, confirms startup via the authenticated Clash API `/version` endpoint, streams real-time `/traffic` telemetry, and guarantees clean teardown + OS proxy restoration on disconnect, crash, or quit.
+4. **Android Runtime** uses a native Kotlin `VisionVpnPlugin` + `VisionVpnService` foreground service (`VpnService.Builder` with `addDisallowedApplication` loop prevention), piping TUN packets through `hev-socks5-tunnel` into the bundled `libsingbox.so` (`arm64-v8a` & `armeabi-v7a`).
+
+---
+
+## Quick Start (Development)
+
+Prerequisites: [Bun](https://bun.sh) (or Node 20+), [Rust](https://rustup.rs), and [Tauri v2 prerequisites](https://tauri.app/start/prerequisites/).
 
 ```bash
 git clone https://github.com/shuriv/visionrust.git
@@ -58,96 +115,48 @@ cd visionrust
 bun install
 ```
 
-Download **sing-box 1.14.8** from [SagerNet/sing-box releases](https://github.com/SagerNet/sing-box/releases/tag/v1.14.8) and place the binary in `src-tauri/sing-box/` under the sidecar name for your platform:
+Download **sing-box 1.14.8** from [SagerNet/sing-box releases](https://github.com/SagerNet/sing-box/releases/tag/v1.14.8) and place the binary in `src-tauri/sing-box/`:
 
-| Platform | File name |
-| :-- | :-- |
-| Windows x64 | `sing-box-x86_64-pc-windows-msvc.exe` |
-| macOS Apple Silicon | `sing-box-aarch64-apple-darwin` |
-| macOS Intel | `sing-box-x86_64-apple-darwin` |
-| Linux x64 | `sing-box-x86_64-unknown-linux-gnu` |
-
-(In debug builds a plain `sing-box.exe` / `sing-box` in the same folder, or a `sing-box` on your `PATH`, also works. Release builds bundle the sidecar automatically — CI downloads it for you.)
-
-```bash
-bun run tauri:dev     # desktop app (Next.js dev server + Rust backend + window)
-bun run dev           # browser preview with the simulated Prisma/SQLite backend
-```
-
-For the browser preview first run: `cp .env.example .env` (the desktop app doesn't use `.env` at all).
-
-> **Windows tip:** if a tool misbehaves on a path containing non-ASCII characters (e.g. `Desktop\на сортировку\...`), move the checkout to an ASCII-only path. Vision's dev scripts already use webpack instead of Turbopack to dodge a known Turbopack panic on such paths.
-
-## Architecture
-
-<p align="center">
-  <img src="docs/architecture.svg" alt="Vision architecture" width="900">
-</p>
-
-1. The UI calls Rust commands (`vpn_connect`, `list_servers`, …) over Tauri IPC; in a plain browser it falls back to Next.js API routes backed by Prisma/SQLite.
-2. The generator turns a stored server into a sing-box JSON config (inbound TUN, DNS, routing rules, one proxy outbound) and **validates** it.
-3. `vpn_connect` runs `sing-box version`, `sing-box check -c <config>`, spawns the bundled sidecar, and only then records a session.
-4. A supervisor thread watches the process: unexpected exit → state cleanup, session close, config deletion, `vpn-status-changed` event to the UI. Closing the app window kills sing-box too — no orphaned TUN.
-
-## Protocol & transport support
-
-| | TCP | WS | gRPC | HTTP/2 | HTTPUpgrade |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| VLESS | ✅ | ✅ | ✅ | ✅ | ✅ |
-| VMess | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Trojan | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Shadowsocks | ✅ (+ `obfs-local`/`v2ray-plugin`) | — | — | — | — |
-| Hysteria2 | ✅ (obfs, bandwidth, port hopping) | | | | |
-
-**Not supported (rejected with an explanation instead of silently mistranslated):**
-Xray **XHTTP** / `splithttp` and **KCP/QUIC** transports — sing-box has no wire-compatible equivalent. Pick a server variant with TCP/WS/gRPC transport.
-
-## Security notes
-
-- Server credentials live in the app-data SQLite database (`vision.db`); the temporary sing-box config (also containing credentials) is written with `0600` permissions on Unix and **deleted on disconnect, on unexpected exit, and on app quit**.
-- The webview runs under a strict CSP (`'self'` + IPC/localhost only) and the Tauri capability surface is minimal (`core:default` — no shell/fs/dialog access from JS). The sing-box process is spawned by trusted Rust code only.
-- Subscription fetching warns on plain-HTTP URLs (credentials in transit), caps payloads at 10 MiB, and never logs payload contents.
-- SQL is fully parameterized; schema evolves additively (new columns are added in place, old databases keep working).
-
-Known limitations, by design or by upstream:
-
-- **Kill-switch:** `strict_route` prevents direct fallback *while sing-box is alive*; if the process dies, Vision detects and reports it within a fraction of a second, but OS-level traffic blocking after a hard crash is not enforced.
-- **Hysteria2 `pinSHA256`:** stored and parsed, but sing-box gained hex certificate pinning (`tls.certificate_sha256`) only in 1.15 — with the bundled 1.14.8 the pin cannot be enforced (Vision logs a warning). Prefer publicly trusted certificates.
-- **Traffic counters:** sessions record real durations; per-session byte counters are not wired to the sing-box Clash API yet (shown as 0).
-- Builds are **unsigned** (see Downloads).
-
-## Troubleshooting
-
-| Symptom | Fix |
+| Platform | Sidecar filename |
 | :--- | :--- |
-| "failed to create TUN" / permission errors in logs | Launch Vision as Administrator (Windows) / root (macOS, Linux). |
-| `sing-box binary not found` | Dev: place the binary as described in Quick start. Release builds bundle it — reinstall from Releases. |
-| App says sing-box exited right after connecting | Open the log panel: usually unreachable server, wrong credentials/transport, or missing TUN privileges. |
-| Browser preview: `500` on `/api/servers` | Copy `.env.example` to `.env` and make sure `db/custom.db` exists (`bunx prisma db push` creates it). |
-| Where are logs / data? | DB & configs: `%APPDATA%\com.vision.vpn\` (Windows), `~/Library/Application Support/com.vision.vpn/` (macOS), `~/.config/com.vision.vpn/` (Linux). Log file `vision.log` is in the OS app-log dir reported by the in-app log panel. |
-
-## Development
+| <img src="docs/icons/windows.svg" width="14" align="absmiddle"> Windows x64 | `sing-box-x86_64-pc-windows-msvc.exe` |
+| <img src="docs/icons/apple.svg" width="14" align="absmiddle"> macOS Apple Silicon | `sing-box-aarch64-apple-darwin` |
+| <img src="docs/icons/apple.svg" width="14" align="absmiddle"> macOS Intel | `sing-box-x86_64-apple-darwin` |
+| <img src="docs/icons/linux.svg" width="14" align="absmiddle"> Linux x64 | `sing-box-x86_64-unknown-linux-gnu` |
 
 ```bash
-bun run dev          # browser preview (Next.js API + Prisma demo backend)
-bun run tauri:dev    # desktop app in development
-bun run build:static # static-export frontend build (out/)
-bunx tauri build     # production installers for the current platform
-cargo test --manifest-path src-tauri/Cargo.toml   # Rust unit tests (parsers, generator, Xray import)
+bun run tauri:dev      # Run desktop app with HMR
+bun run tauri:build    # Build production installers for current OS
+bun run dev            # Browser UI preview (Next.js + Prisma dev DB)
+bun run typecheck      # TypeScript check
+bun run lint           # ESLint check
+cargo test --manifest-path src-tauri/Cargo.toml   # Rust unit tests
 ```
 
-The Rust test suite covers URI parsing for all five protocols (incl. SIP002 SS plugins, VMess base64 variants, Hy2 port ranges), config-generation validation, DNS tag uniqueness, `bypass-cn` rule-sets and Xray-JSON subscriptions. With `VISION_DUMP_CONFIGS=/tmp/cfgs` set, `cargo test dump_sample_configs` also writes sample generated configs that can be verified with `sing-box check`.
+See [BUILD.md](BUILD.md) for detailed Android build & signing instructions.
 
-### Releases
+---
 
-Pushing a `v*` tag (e.g. `v1.0.0`) triggers [.github/workflows/release.yml](.github/workflows/release.yml): a four-job matrix (Windows x64, macOS arm64 + x64, Linux x64) downloads the pinned sing-box, bundles it as a Tauri `externalBin` sidecar, builds installers and publishes a GitHub Release. A manual *Run workflow* dispatch builds the same matrix and uploads raw artifacts without publishing — use it to smoke-test fixes before tagging. Bump `SING_BOX_VERSION` in the workflow (and the badge above) deliberately; Vision requires sing-box ≥ 1.12.
+## iOS Status
 
-## Credits
+On iOS, system-wide VPN tunnels require Apple's **`NEPacketTunnelProvider`** Network Extension (`com.apple.developer.networking.networkextension` entitlement) signed with a paid **Apple Developer Program** account ($99/year) and `Libbox.xcframework`. Because unsigned `.ipa` builds cannot legally create a VPN interface on non-jailbroken iOS devices, Vision intentionally does not ship a non-functional unsigned `.ipa`. The Rust library (`vision_lib`) is structured for `#[cfg(target_os = "ios")]` so you can attach a Swift `NEPacketTunnelProvider` extension in Xcode once you have an Apple Developer Team ID.
 
-- [sing-box](https://github.com/SagerNet/sing-box) — the VPN core (bundled sidecar, pinned per release)
-- [Tauri](https://tauri.app) — desktop shell, Rust backend
-- [Next.js](https://nextjs.org) / React — interface
+---
 
-## License
+## Security & Privacy
 
-[MIT](LICENSE) © shuriv
+- Credentials stay local in SQLite (`vision.db`); generated sing-box configs are written with `0600` permissions on Unix and **deleted on disconnect, crash, or quit**.
+- Clash API binds strictly to `127.0.0.1` on an ephemeral port with a **random per-session Bearer secret**.
+- Minimal Tauri capability surface (`core:default`), strict WebView CSP, parameterized SQLite queries, and 10 MiB cap on subscription downloads.
+- Zero telemetry, zero analytics, zero third-party SDKs.
+
+---
+
+## Credits & License
+
+- [sing-box](https://github.com/SagerNet/sing-box) — universal proxy core
+- [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) — fast Android TUN-to-SOCKS5 engine
+- [Tauri v2](https://tauri.app) — cross-platform Rust runtime
+- [Next.js](https://nextjs.org) / React — frontend UI
+
+[MIT License](LICENSE) © [@shur1v](https://github.com/shuriv)

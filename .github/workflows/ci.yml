@@ -1,7 +1,5 @@
 name: CI
 
-# Fast checks on every push/PR: TypeScript, ESLint and the Rust test suite.
-# Release packaging lives in release.yml (tag-triggered).
 on:
   push:
     branches: [main]
@@ -9,6 +7,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  SING_BOX_VERSION: "1.14.8"
 
 jobs:
   frontend:
@@ -36,10 +37,13 @@ jobs:
           bunx prisma generate
 
       - name: Typecheck
-        run: bunx tsc --noEmit
+        run: bun run typecheck
 
       - name: Lint
-        run: bunx eslint src scripts
+        run: bun run lint
+
+      - name: Static export build check
+        run: bun run build:static
 
   rust:
     runs-on: ubuntu-latest
@@ -55,18 +59,24 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf
 
-      # tauri-build validates the externalBin sidecar exists at build time,
-      # so cargo test needs the binary present (same pin as release.yml).
       - name: Download sing-box sidecar
         shell: bash
         run: |
           set -euo pipefail
-          VER="1.14.8"
+          VER="$SING_BOX_VERSION"
           curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${VER}/sing-box-${VER}-linux-amd64.tar.gz" -o sb.tar.gz
           tar -xzf sb.tar.gz
           mkdir -p src-tauri/sing-box
           cp "sing-box-${VER}-linux-amd64/sing-box" "src-tauri/sing-box/sing-box-x86_64-unknown-linux-gnu"
           chmod +x "src-tauri/sing-box/sing-box-x86_64-unknown-linux-gnu"
 
-      - name: Cargo test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Cargo test + validate generated sing-box configs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/vision-cfgs
+          VISION_DUMP_CONFIGS=/tmp/vision-cfgs cargo test --manifest-path src-tauri/Cargo.toml
+          for f in /tmp/vision-cfgs/*.json; do
+            echo "Validating $f with sing-box check..."
+            src-tauri/sing-box/sing-box-x86_64-unknown-linux-gnu check -c "$f"
+          done

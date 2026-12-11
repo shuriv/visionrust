@@ -1,16 +1,14 @@
 'use client'
 
-// Vision VPN — Statistics sector view.
-// Four stat cards, a stacked area chart of per-day upload/download volume,
-// a live "current session" panel (uptime + live traffic), a scrollable
-// recent-sessions list, and the real-time sing-box log panel. A sliding
-// range-tab pill (motion layoutId) switches the data window
-// (today / week / month / all).
+// Vision VPN — Statistics & Live Logs view.
+// Real-time throughput (Clash API), per-period volume cards, stacked AreaChart,
+// recent sessions list, and filterable/copyable real-time sing-box log viewer.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { motion } from 'motion/react'
 import { formatDistanceToNow } from 'date-fns'
+import { toast } from 'sonner'
 import {
   ResponsiveContainer,
   AreaChart,
@@ -29,12 +27,19 @@ import {
   Clock,
   Calendar,
   Terminal,
+  Copy,
+  Search,
   type LucideIcon,
 } from 'lucide-react'
 
 import { useT } from '@/lib/i18n-react'
 import { useVisionStore } from '@/lib/store'
-import { formatBytes, formatDuration, parseDate } from '@/lib/format'
+import {
+  formatBytes,
+  formatDuration,
+  formatSpeed,
+  parseDate,
+} from '@/lib/format'
 import {
   listServers,
   listSessions,
@@ -46,11 +51,7 @@ import {
 } from '@/lib/tauri-bridge'
 import { cn } from '@/lib/utils'
 import { Separator } from '@/components/ui/separator'
-
-// ---------------------------------------------------------------------------
-// Types — canonical bridge shapes (snake_case); the bridge adapts the
-// browser/Prisma rows into them, so this view is backend-agnostic.
-// ---------------------------------------------------------------------------
+import { Input } from '@/components/ui/input'
 
 interface AggStats {
   totalUpload: number
@@ -61,14 +62,6 @@ interface AggStats {
 
 type RangeKey = 'today' | 'week' | 'month' | 'all'
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Group sessions by calendar day (YYYY-MM-DD) and sum upload/download per
- * bucket. Sorted ascending by date so the chart reads left-to-right.
- */
 function aggregateByDay(
   sessions: Session[],
 ): { date: string; upload: number; download: number; ts: number }[] {
@@ -79,7 +72,7 @@ function aggregateByDay(
   for (const s of sessions) {
     const d = parseDate(s.connected_at)
     if (!d) continue
-    const key = d.toISOString().slice(0, 10) // YYYY-MM-DD (UTC)
+    const key = d.toISOString().slice(0, 10)
     const e = map.get(key) ?? { date: key, upload: 0, download: 0, ts: d.getTime() }
     e.upload += s.upload_bytes ?? 0
     e.download += s.download_bytes ?? 0
@@ -88,10 +81,6 @@ function aggregateByDay(
   return Array.from(map.values()).sort((a, b) => a.ts - b.ts)
 }
 
-/**
- * Compact byte formatter for chart axis ticks — e.g. "1.2 MB", "500 KB",
- * "2 GB". Tighter than `formatBytes` so the axis doesn't overflow.
- */
 function formatBytesCompact(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0'
   const units = ['B', 'KB', 'MB', 'GB', 'TB'] as const
@@ -101,33 +90,26 @@ function formatBytesCompact(n: number): string {
   return `${value.toFixed(digits)} ${units[i]}`
 }
 
-/** Format a YYYY-MM-DD string as a short localized date ("Jan 5"). */
 function formatShortDate(iso: string): string {
   const d = new Date(`${iso}T00:00:00`)
   if (Number.isNaN(d.getTime())) return iso
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
-// ---------------------------------------------------------------------------
-// StatisticsView
-// ---------------------------------------------------------------------------
-
 export function StatisticsView() {
   const { t } = useT()
 
-  // --- store bindings -----------------------------------------------------
   const connState = useVisionStore((s) => s.connState)
   const connectedAt = useVisionStore((s) => s.connectedAt)
   const activeServerId = useVisionStore((s) => s.activeServerId)
   const liveUpload = useVisionStore((s) => s.liveUpload)
   const liveDownload = useVisionStore((s) => s.liveDownload)
+  const upBps = useVisionStore((s) => s.upBps)
+  const downBps = useVisionStore((s) => s.downBps)
 
-  // --- local UI state -----------------------------------------------------
   const [range, setRange] = useState<RangeKey>('week')
-  // `now` drives the uptime timer; only ticks while connected.
-  const [now, setNow] = useState(0)
+  const [now, setNow] = useState<number>(() => Date.now())
 
-  // --- data: sessions for the selected range (Tauri bridge) ----------------
   const { data, isError } = useQuery({
     queryKey: ['sessions', range],
     queryFn: async () => {
@@ -139,14 +121,15 @@ export function StatisticsView() {
     },
   })
 
-  // --- data: server list (only to resolve the active server's name) -------
   const { data: servers } = useQuery({
     queryKey: ['servers'],
     queryFn: listServers,
   })
 
-  // Normalize: the bridge returns { sessions, stats }.
-  const sessions: Session[] = data?.sessions ?? []
+  const sessions: Session[] = useMemo(
+    () => data?.sessions ?? [],
+    [data?.sessions],
+  )
   const apiStats: AggStats | null = data?.stats
     ? {
         totalUpload: data.stats.total_upload,
@@ -156,7 +139,6 @@ export function StatisticsView() {
       }
     : null
 
-  // Fall back to client-side aggregation if stats aren't available.
   const stats: AggStats =
     apiStats ??
     sessions.reduce<AggStats>(
@@ -169,28 +151,26 @@ export function StatisticsView() {
       { totalUpload: 0, totalDownload: 0, totalDuration: 0, count: 0 },
     )
 
-  // --- uptime ticker ------------------------------------------------------
-  // Same pattern as ConnectView: setInterval inside the effect, no
-  // synchronous setState in the effect body (satisfies react-hooks rules).
-  // The uptime derivation guards on `now > 0` so the first second reads
-  // 00:00:00 until the first tick fires.
   useEffect(() => {
     if (connState !== 'connected' || connectedAt == null) return
     const id = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(id)
   }, [connState, connectedAt])
 
-  // --- derived values -----------------------------------------------------
   const isConnected = connState === 'connected' && connectedAt != null
   const uptimeSec =
-    connectedAt && now > 0 ? Math.max(0, Math.floor((now - connectedAt) / 1000)) : 0
+    isConnected && connectedAt
+      ? Math.max(0, Math.floor((now - connectedAt) / 1000))
+      : 0
   const activeServer = servers?.find((s) => s.id === activeServerId)
   const activeServerName =
     activeServer?.name ?? (activeServerId ? 'Server' : t('statistics.server'))
 
-  const chartData = aggregateByDay(sessions)
+  const chartData = useMemo(() => aggregateByDay(sessions), [sessions])
   const recentSessions = sessions.slice(0, 20)
-  const totalData = stats.totalUpload + stats.totalDownload
+  const totalUploadDisplay = stats.totalUpload + (isConnected ? liveUpload : 0)
+  const totalDownloadDisplay = stats.totalDownload + (isConnected ? liveDownload : 0)
+  const totalData = totalUploadDisplay + totalDownloadDisplay
 
   const ranges: { key: RangeKey; label: string }[] = [
     { key: 'today', label: t('statistics.today') },
@@ -200,10 +180,7 @@ export function StatisticsView() {
   ]
 
   return (
-    <div className="vision-sector-in mx-auto max-w-5xl px-4 pb-32 pt-8 sm:px-6">
-      {/* ----------------------------------------------------------------- */}
-      {/* Header + range tabs                                                */}
-      {/* ----------------------------------------------------------------- */}
+    <div className="vision-sector-in mx-auto max-w-5xl">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-4xl leading-none sm:text-5xl">
@@ -217,7 +194,7 @@ export function StatisticsView() {
         <div
           role="tablist"
           aria-label="Range"
-          className="relative flex gap-1 rounded-2xl border border-border/60 bg-card/30 p-1 backdrop-blur"
+          className="relative flex gap-1 rounded-2xl border border-border/60 bg-card/30 p-1"
         >
           {ranges.map((r) => {
             const active = range === r.key
@@ -249,50 +226,101 @@ export function StatisticsView() {
         </div>
       </header>
 
-      {/* ----------------------------------------------------------------- */}
-      {/* Stat cards (4 across on desktop, 2x2 on mobile)                    */}
-      {/* ----------------------------------------------------------------- */}
+      {/* Stat Cards */}
       <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
         <StatCard
           label={t('statistics.totalData')}
           value={formatBytes(totalData)}
           sublabel={t('statistics.dataUsed')}
           icon={HardDrive}
-          delay={0.05}
-        />
-        <StatCard
-          label={t('statistics.upload')}
-          value={formatBytes(stats.totalUpload)}
-          sublabel={t('statistics.upload')}
-          icon={ArrowUp}
-          iconColor="var(--chart-2)"
-          delay={0.1}
+          delay={0.04}
         />
         <StatCard
           label={t('statistics.download')}
-          value={formatBytes(stats.totalDownload)}
-          sublabel={t('statistics.download')}
+          value={formatBytes(totalDownloadDisplay)}
+          sublabel={isConnected ? formatSpeed(downBps) : t('statistics.download')}
           icon={ArrowDown}
           iconColor="var(--vision)"
-          delay={0.15}
+          delay={0.08}
+        />
+        <StatCard
+          label={t('statistics.upload')}
+          value={formatBytes(totalUploadDisplay)}
+          sublabel={isConnected ? formatSpeed(upBps) : t('statistics.upload')}
+          icon={ArrowUp}
+          iconColor="var(--chart-2)"
+          delay={0.12}
         />
         <StatCard
           label={t('statistics.sessions')}
           value={String(stats.count)}
-          sublabel={t('statistics.sessions')}
+          sublabel={formatDuration(stats.totalDuration + uptimeSec)}
           icon={History}
-          delay={0.2}
+          delay={0.16}
         />
       </div>
 
-      {/* ----------------------------------------------------------------- */}
-      {/* Data usage chart                                                   */}
-      {/* ----------------------------------------------------------------- */}
+      {/* Current Session Live Panel */}
       <motion.div
-        className="mt-6 glass-panel rounded-2xl p-6"
-        initial={{ opacity: 0, y: 12 }}
+        className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.25, duration: 0.4, ease: 'easeOut' }}
+        transition={{ delay: 0.18, duration: 0.35, ease: 'easeOut' }}
+      >
+        <div className="mb-3 flex items-center gap-2">
+          <Clock className="h-4 w-4 text-vision" />
+          <h2 className="font-display text-lg">{t('statistics.currentSession')}</h2>
+        </div>
+
+        {isConnected ? (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-vision opacity-60" />
+                <span
+                  className="relative inline-flex h-2.5 w-2.5 rounded-full"
+                  style={{ background: 'var(--vision)' }}
+                />
+              </span>
+              <span className="text-sm">
+                {t('statistics.connectedAt')}{' '}
+                <span className="font-medium text-foreground">
+                  {activeServerName}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm">
+              <span className="flex items-center gap-1.5 font-mono tabular-nums">
+                <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+                {formatDuration(uptimeSec)}
+              </span>
+              <span className="flex items-center gap-1.5 font-mono tabular-nums">
+                <ArrowDown className="h-3.5 w-3.5" style={{ color: 'var(--vision)' }} />
+                {formatSpeed(downBps)}{' '}
+                <span className="text-muted-foreground">({formatBytes(liveDownload)})</span>
+              </span>
+              <span className="flex items-center gap-1.5 font-mono tabular-nums">
+                <ArrowUp className="h-3.5 w-3.5" style={{ color: 'var(--chart-2)' }} />
+                {formatSpeed(upBps)}{' '}
+                <span className="text-muted-foreground">({formatBytes(liveUpload)})</span>
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 py-1 text-sm text-muted-foreground">
+            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-muted-foreground/40" />
+            <span>{t('connect.statusDisconnected')}</span>
+          </div>
+        )}
+      </motion.div>
+
+      {/* Data Usage Chart */}
+      <motion.div
+        className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.22, duration: 0.35, ease: 'easeOut' }}
       >
         <div className="mb-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -301,27 +329,17 @@ export function StatisticsView() {
           </div>
           <div className="flex items-center gap-4 text-xs">
             <span className="flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ background: 'var(--vision)' }}
-              />
-              <span className="text-muted-foreground">
-                {t('statistics.download')}
-              </span>
+              <span className="h-2.5 w-2.5 rounded-full" style={{ background: 'var(--vision)' }} />
+              <span className="text-muted-foreground">{t('statistics.download')}</span>
             </span>
             <span className="flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ background: 'var(--chart-2)' }}
-              />
-              <span className="text-muted-foreground">
-                {t('statistics.upload')}
-              </span>
+              <span className="h-2.5 w-2.5 rounded-full" style={{ background: 'var(--chart-2)' }} />
+              <span className="text-muted-foreground">{t('statistics.upload')}</span>
             </span>
           </div>
         </div>
 
-        <div className="h-[280px] w-full">
+        <div className="h-[240px] w-full">
           {chartData.length === 0 ? (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
               {t('statistics.noData')}
@@ -334,28 +352,12 @@ export function StatisticsView() {
               >
                 <defs>
                   <linearGradient id="grad-download" x1="0" y1="0" x2="0" y2="1">
-                    <stop
-                      offset="0%"
-                      stopColor="var(--vision)"
-                      stopOpacity={0.55}
-                    />
-                    <stop
-                      offset="100%"
-                      stopColor="var(--vision)"
-                      stopOpacity={0.04}
-                    />
+                    <stop offset="0%" stopColor="var(--vision)" stopOpacity={0.55} />
+                    <stop offset="100%" stopColor="var(--vision)" stopOpacity={0.04} />
                   </linearGradient>
                   <linearGradient id="grad-upload" x1="0" y1="0" x2="0" y2="1">
-                    <stop
-                      offset="0%"
-                      stopColor="var(--chart-2)"
-                      stopOpacity={0.55}
-                    />
-                    <stop
-                      offset="100%"
-                      stopColor="var(--chart-2)"
-                      stopOpacity={0.04}
-                    />
+                    <stop offset="0%" stopColor="var(--chart-2)" stopOpacity={0.55} />
+                    <stop offset="100%" stopColor="var(--chart-2)" stopOpacity={0.04} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid
@@ -381,11 +383,7 @@ export function StatisticsView() {
                 />
                 <Tooltip
                   content={<ChartTooltip />}
-                  cursor={{
-                    stroke: 'var(--vision)',
-                    strokeOpacity: 0.3,
-                    strokeWidth: 1,
-                  }}
+                  cursor={{ stroke: 'var(--vision)', strokeOpacity: 0.3, strokeWidth: 1 }}
                 />
                 <Area
                   type="monotone"
@@ -395,7 +393,6 @@ export function StatisticsView() {
                   strokeWidth={2}
                   fill="url(#grad-upload)"
                   name={t('statistics.upload')}
-                  isAnimationActive
                 />
                 <Area
                   type="monotone"
@@ -405,7 +402,6 @@ export function StatisticsView() {
                   strokeWidth={2}
                   fill="url(#grad-download)"
                   name={t('statistics.download')}
-                  isAnimationActive
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -413,84 +409,12 @@ export function StatisticsView() {
         </div>
       </motion.div>
 
-      {/* ----------------------------------------------------------------- */}
-      {/* Current session panel                                              */}
-      {/* ----------------------------------------------------------------- */}
+      {/* Recent Sessions */}
       <motion.div
-        className="mt-6 glass-panel rounded-2xl p-6"
-        initial={{ opacity: 0, y: 12 }}
+        className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.3, duration: 0.4, ease: 'easeOut' }}
-      >
-        <div className="mb-4 flex items-center gap-2">
-          <Clock className="h-4 w-4 text-vision" />
-          <h2 className="font-display text-lg">
-            {t('statistics.currentSession')}
-          </h2>
-        </div>
-
-        {isConnected ? (
-          <div className="space-y-4">
-            <div className="flex items-center gap-2">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-vision opacity-60" />
-                <span
-                  className="relative inline-flex h-2.5 w-2.5 rounded-full"
-                  style={{ background: 'var(--vision)' }}
-                />
-              </span>
-              <span className="text-sm">
-                {t('statistics.connectedAt')}{' '}
-                <span className="font-medium text-foreground">
-                  {activeServerName}
-                </span>
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-              <span className="flex items-center gap-1.5">
-                <Clock className="h-3.5 w-3.5 text-muted-foreground" />
-                <span className="font-mono tabular-nums">
-                  {formatDuration(uptimeSec)}
-                </span>
-              </span>
-              <span className="flex items-center gap-1.5">
-                <ArrowDown
-                  className="h-3.5 w-3.5"
-                  style={{ color: 'var(--vision)' }}
-                />
-                <span className="font-mono tabular-nums">
-                  {formatBytes(liveDownload)}
-                </span>
-              </span>
-              <span className="flex items-center gap-1.5">
-                <ArrowUp
-                  className="h-3.5 w-3.5"
-                  style={{ color: 'var(--chart-2)' }}
-                />
-                <span className="font-mono tabular-nums">
-                  {formatBytes(liveUpload)}
-                </span>
-              </span>
-            </div>
-
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-muted-foreground/40" />
-            <span>{t('statistics.noSessions')}</span>
-          </div>
-        )}
-      </motion.div>
-
-      {/* ----------------------------------------------------------------- */}
-      {/* Recent sessions list                                               */}
-      {/* ----------------------------------------------------------------- */}
-      <motion.div
-        className="mt-6 glass-panel rounded-2xl p-6"
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.35, duration: 0.4, ease: 'easeOut' }}
+        transition={{ delay: 0.26, duration: 0.35, ease: 'easeOut' }}
       >
         <div className="mb-2 flex items-center gap-2">
           <Calendar className="h-4 w-4 text-vision" />
@@ -498,11 +422,11 @@ export function StatisticsView() {
         </div>
 
         {recentSessions.length === 0 ? (
-          <div className="flex h-32 items-center justify-center text-sm text-muted-foreground">
+          <div className="flex h-24 items-center justify-center text-sm text-muted-foreground">
             {t('statistics.noSessions')}
           </div>
         ) : (
-          <div className="vision-scroll -mx-2 max-h-96 overflow-y-auto px-2">
+          <div className="vision-scroll -mx-2 max-h-80 overflow-y-auto px-2">
             {recentSessions.map((s, i) => (
               <div key={s.id}>
                 {i > 0 && <Separator />}
@@ -511,37 +435,7 @@ export function StatisticsView() {
                     <div className="truncate font-display text-sm">
                       {s.server_name ?? t('statistics.server')}
                     </div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {s.server_id}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3 text-xs">
-                    <span className="flex items-center gap-1">
-                      <ArrowDown
-                        className="h-3 w-3"
-                        style={{ color: 'var(--vision)' }}
-                      />
-                      <span className="font-mono tabular-nums">
-                        {formatBytes(s.download_bytes ?? 0)}
-                      </span>
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <ArrowUp
-                        className="h-3 w-3"
-                        style={{ color: 'var(--chart-2)' }}
-                      />
-                      <span className="font-mono tabular-nums">
-                        {formatBytes(s.upload_bytes ?? 0)}
-                      </span>
-                    </span>
-                  </div>
-
-                  <div className="shrink-0 text-right text-xs text-muted-foreground">
-                    <div className="font-mono tabular-nums">
-                      {formatDuration(s.duration_sec ?? 0)}
-                    </div>
-                    <div>
+                    <div className="truncate font-mono text-[11px] text-muted-foreground">
                       {(() => {
                         const d = parseDate(s.connected_at)
                         return d
@@ -549,6 +443,21 @@ export function StatisticsView() {
                           : '—'
                       })()}
                     </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-xs">
+                    <span className="flex items-center gap-1 font-mono tabular-nums">
+                      <ArrowDown className="h-3 w-3" style={{ color: 'var(--vision)' }} />
+                      {formatBytes(s.download_bytes ?? 0)}
+                    </span>
+                    <span className="flex items-center gap-1 font-mono tabular-nums">
+                      <ArrowUp className="h-3 w-3" style={{ color: 'var(--chart-2)' }} />
+                      {formatBytes(s.upload_bytes ?? 0)}
+                    </span>
+                  </div>
+
+                  <div className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                    {formatDuration(s.duration_sec ?? 0)}
                   </div>
                 </div>
               </div>
@@ -563,15 +472,11 @@ export function StatisticsView() {
         </div>
       )}
 
-      {/* Real-time sing-box log panel */}
+      {/* Real-time sing-box Log Viewer */}
       <LogPanel />
     </div>
   )
 }
-
-// ---------------------------------------------------------------------------
-// Sub-components
-// ---------------------------------------------------------------------------
 
 function StatCard({
   label,
@@ -590,10 +495,10 @@ function StatCard({
 }) {
   return (
     <motion.div
-      className="glass-panel rounded-2xl p-5"
-      initial={{ opacity: 0, y: 12 }}
+      className="glass-panel rounded-2xl p-4 sm:p-5"
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: delay ?? 0, duration: 0.4, ease: 'easeOut' }}
+      transition={{ delay: delay ?? 0, duration: 0.35, ease: 'easeOut' }}
     >
       <div className="flex items-start justify-between">
         <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -604,11 +509,13 @@ function StatCard({
           style={{ color: iconColor ?? 'var(--muted-foreground)' }}
         />
       </div>
-      <div className="mt-2 text-3xl font-semibold leading-none tabular-nums">
+      <div className="mt-2 text-2xl font-semibold leading-none tabular-nums sm:text-3xl">
         {value}
       </div>
       {sublabel && (
-        <div className="mt-1.5 text-xs text-muted-foreground/70">{sublabel}</div>
+        <div className="mt-1.5 font-mono text-[11px] tabular-nums text-muted-foreground/75">
+          {sublabel}
+        </div>
       )}
     </motion.div>
   )
@@ -618,7 +525,6 @@ interface ChartTooltipPayload {
   name?: string | number
   value?: number | string
   color?: string
-  dataKey?: string | number
 }
 
 function ChartTooltip({
@@ -640,10 +546,7 @@ function ChartTooltip({
       )}
       {payload.map((p, i) => (
         <div key={i} className="flex items-center gap-2">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ background: p.color }}
-          />
+          <span className="h-2 w-2 rounded-full" style={{ background: p.color }} />
           <span className="text-muted-foreground">{p.name}:</span>
           <span className="font-mono tabular-nums">
             {formatBytes(Number(p.value ?? 0))}
@@ -654,19 +557,13 @@ function ChartTooltip({
   )
 }
 
-// ---------------------------------------------------------------------------
-// LogPanel — real-time sing-box log viewer (Tauri only)
-// ---------------------------------------------------------------------------
-
 function LogPanel() {
   const { t } = useT()
   const [logs, setLogs] = useState<string[]>([])
+  const [filter, setFilter] = useState('')
   const [autoScroll, setAutoScroll] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  // Fetch existing logs on mount + subscribe to real-time events.
-  // Lines arriving while the initial fetch is in flight are buffered and
-  // appended after it, so the fetch cannot overwrite live lines.
   useEffect(() => {
     let unlisten: (() => void) | undefined
     let cancelled = false
@@ -676,7 +573,7 @@ function LogPanel() {
     const append = (line: string) =>
       setLogs((prev) => {
         const next = [...prev, line]
-        return next.length > 500 ? next.slice(-500) : next
+        return next.length > 600 ? next.slice(-600) : next
       })
 
     getLogs()
@@ -684,7 +581,7 @@ function LogPanel() {
         if (cancelled) return
         initialDone = true
         const merged = [...existing, ...buffered.splice(0)]
-        setLogs(merged.slice(-500))
+        setLogs(merged.slice(-600))
       })
       .catch(() => {
         initialDone = true
@@ -709,34 +606,63 @@ function LogPanel() {
     }
   }, [])
 
-  // Auto-scroll to bottom when new logs arrive
+  const visibleLogs = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    if (!q) return logs
+    return logs.filter((line) => line.toLowerCase().includes(q))
+  }, [logs, filter])
+
   useEffect(() => {
     if (autoScroll && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-  }, [logs, autoScroll])
+  }, [visibleLogs, autoScroll])
 
   async function handleClear() {
     await clearLogs()
     setLogs([])
   }
 
+  async function handleCopy() {
+    if (visibleLogs.length === 0) return
+    try {
+      await navigator.clipboard.writeText(visibleLogs.join('\n'))
+      toast.success(t('common.copied'))
+    } catch {
+      toast.error(t('common.error'))
+    }
+  }
+
   return (
     <motion.div
-      className="mt-6 glass-panel rounded-2xl p-6"
-      initial={{ opacity: 0, y: 12 }}
+      className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.35, duration: 0.4, ease: 'easeOut' }}
+      transition={{ delay: 0.3, duration: 0.35, ease: 'easeOut' }}
     >
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Terminal className="h-4 w-4 text-vision" />
           <h2 className="font-display text-lg">{t('statistics.logs')}</h2>
           {logs.length > 0 && (
-            <span className="text-xs text-muted-foreground">({logs.length})</span>
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              ({visibleLogs.length})
+            </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-40 sm:w-52">
+            <Search
+              size={12}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder={t('statistics.logFilterPlaceholder')}
+              className="h-7 pl-7 text-xs"
+            />
+          </div>
           <button
             type="button"
             onClick={() => setAutoScroll((v) => !v)}
@@ -744,11 +670,21 @@ function LogPanel() {
               'rounded-md px-2 py-1 text-xs transition-colors',
               autoScroll
                 ? 'bg-vision/15 text-vision'
-                : 'bg-muted text-muted-foreground hover:bg-muted/80'
+                : 'bg-muted text-muted-foreground hover:bg-muted/80',
             )}
           >
             {t('statistics.autoScroll')}: {autoScroll ? 'ON' : 'OFF'}
           </button>
+          {visibleLogs.length > 0 && (
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground"
+            >
+              <Copy size={11} />
+              {t('statistics.copyLogs')}
+            </button>
+          )}
           {logs.length > 0 && (
             <button
               type="button"
@@ -763,26 +699,25 @@ function LogPanel() {
 
       <div
         ref={scrollRef}
-        className="h-64 overflow-y-auto rounded-lg border border-border/40 bg-black/80 p-3 font-mono text-xs leading-relaxed"
-        style={{ scrollbarWidth: 'thin' }}
+        className="vision-scroll h-64 overflow-y-auto rounded-xl border border-border/40 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200"
       >
-        {logs.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-muted-foreground/50">
+        {visibleLogs.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-zinc-500">
             {t('statistics.noLogs')}
           </div>
         ) : (
-          logs.map((line, i) => (
+          visibleLogs.map((line, i) => (
             <div
               key={i}
               className={cn(
                 'whitespace-pre-wrap break-all',
-                line.includes('error') || line.includes('ERROR') || line.includes('failed')
+                line.includes('error') || line.includes('ERROR') || line.includes('failed') || line.includes('FATAL')
                   ? 'text-red-400'
                   : line.includes('warn') || line.includes('WARN')
                     ? 'text-amber-400'
-                    : line.includes('started') || line.includes('connected') || line.includes('Connected')
-                      ? 'text-green-400'
-                      : 'text-foreground/70'
+                    : line.includes('Tunnel UP') || line.includes('Auto-switch') || line.includes('OK')
+                      ? 'text-emerald-400'
+                      : 'text-zinc-300',
               )}
             >
               {line}

@@ -96,7 +96,7 @@ function DockItem({
         onClick={() => onSelect(item.id)}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
-        whileTap={{ scale: 0.88 }}
+        whileTap={{ scale: 0.96 }}
         style={{ width: size, height: size }}
         className={
           'relative flex shrink-0 items-center justify-center rounded-xl border outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-vision/60 ' +
@@ -134,28 +134,23 @@ export function Dock({
   const mouseX = useMotionValue(Infinity)
 
   return (
-    // Outer wrapper: fixed to bottom-center, floats above page content.
-    // NOTE: page layout should reserve ~96px bottom padding on the footer / main
-    // so content never sits behind the dock.
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-      <motion.div
-        onMouseMove={(e) => mouseX.set(e.clientX)}
-        onMouseLeave={() => mouseX.set(Infinity)}
-        className="glass-strong pointer-events-auto relative flex items-end gap-2 rounded-2xl border px-3 pb-2 pt-3 shadow-lg"
-        style={{ minHeight: panelHeight }}
-      >
-        {items.map((item) => (
-          <DockItem
-            key={item.id}
-            mouseX={mouseX}
-            item={item}
-            active={item.id === activeId}
-            onSelect={onSelect}
-            baseItemSize={baseItemSize}
-            magnification={magnification}
-          />
-        ))}
-      </motion.div>
-    </div>
+    <motion.div
+      onMouseMove={(e) => mouseX.set(e.clientX)}
+      onMouseLeave={() => mouseX.set(Infinity)}
+      className="glass-strong pointer-events-auto relative flex items-end gap-2 rounded-2xl border px-3 pb-2 pt-3 shadow-lg"
+      style={{ minHeight: panelHeight }}
+    >
+      {items.map((item) => (
+        <DockItem
+          key={item.id}
+          mouseX={mouseX}
+          item={item}
+          active={item.id === activeId}
+          onSelect={onSelect}
+          baseItemSize={baseItemSize}
+          magnification={magnification}
+        />
+      ))}
+    </motion.div>
   )
 }

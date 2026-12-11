@@ -23,11 +23,6 @@ export interface PrismaticBurstProps {
   style?: CSSProperties
 }
 
-/**
- * Full-screen vertex shader: a single oversized triangle covering clip space
- * (-1..3 in xy) so we draw the whole viewport in one drawArrays call with no
- * index buffer. `vUv` is the 0..1 screen-space coordinate passed to the frag.
- */
 const VERT = /* glsl */ `
 attribute vec2 position;
 varying vec2 vUv;
@@ -37,16 +32,6 @@ void main() {
 }
 `
 
-/**
- * Prismatic light burst fragment shader.
- * - Centers coords with aspect correction.
- * - Applies a 3D-ish double rotation driven by uTime*uSpeed.
- * - Builds a prismatic color ramp from uColor0/uColor1/uColor2 along radius+angle.
- * - Adds optional radial ray bursts when uRayCount > 0.
- * - Applies a ring falloff (bright outer ring, dark center) so the connect
- *   button sits in the dark eye of the burst.
- * - Multiplies by uIntensity and dithers with a tiny hash grain.
- */
 const FRAG = /* glsl */ `
 precision highp float;
 varying vec2 vUv;
@@ -61,7 +46,7 @@ uniform vec3 uColor0;
 uniform vec3 uColor1;
 uniform vec3 uColor2;
 uniform float uRayCount;
-uniform float uAnimType; // 0 = rotate, 1 = rotate3d, 2 = pulse
+uniform float uAnimType;
 
 mat2 rot(float a) { float s = sin(a), c = cos(a); return mat2(c, -s, s, c); }
 
@@ -71,13 +56,11 @@ void main() {
   vec2 uv = (vUv - 0.5);
   uv.x *= uResolution.x / uResolution.y;
 
-  // hover + offset drift
   uv += uOffset * 0.1;
   uv += (uHover - 0.5) * 0.06 * vec2(sin(uTime * 0.4), cos(uTime * 0.3));
 
   float t = uTime * uSpeed;
 
-  // 3D-ish rotation: rotate uv by time, plus a second mirrored axis
   vec2 p = uv;
   if (uAnimType > 0.5) {
     p = rot(t * 0.4) * p;
@@ -90,25 +73,21 @@ void main() {
   float r = length(p);
   float a = atan(p.y, p.x);
 
-  // prismatic color ramp along radius + angle
   float ramp = 0.5 + 0.5 * sin(a * 3.0 + t * 0.8 + r * 6.0);
   float ramp2 = 0.5 + 0.5 * cos(a * 5.0 - t * 0.5 + r * 4.0);
 
   vec3 col = mix(uColor0, uColor1, ramp);
   col = mix(col, uColor2, ramp2 * ramp2);
 
-  // burst rays
   float rays = 0.0;
   if (uRayCount > 0.5) {
     float raysN = floor(uRayCount);
     rays = pow(0.5 + 0.5 * cos(a * raysN + t), 8.0);
   }
 
-  // light falloff from center: bright outer ring, dark center
   float falloff = smoothstep(0.0, 0.9, r) * (1.0 - smoothstep(0.9, 1.5, r));
   falloff = pow(falloff, 1.4);
 
-  // pulse
   if (uAnimType > 1.5) {
     falloff *= 0.7 + 0.3 * sin(t * 2.0);
   }
@@ -116,11 +95,9 @@ void main() {
   col *= falloff * uIntensity;
   col += rays * uColor2 * 0.4 * uIntensity;
 
-  // central darkening so the button sits in shadow
   float center = smoothstep(0.0, 0.45, r);
   col *= mix(0.05, 1.0, center);
 
-  // subtle grain
   float g = (hash(vUv * uResolution) - 0.5) * 0.02;
   col += g;
 
@@ -128,9 +105,9 @@ void main() {
 }
 `
 
-const DEFAULT_COLOR0 = '#ff6333' // vision orange
-const DEFAULT_COLOR1 = '#1537db' // vision blue
-const DEFAULT_COLOR2 = '#ffffff' // white highlight
+const DEFAULT_COLOR0 = '#ff6333'
+const DEFAULT_COLOR1 = '#1537db'
+const DEFAULT_COLOR2 = '#ffffff'
 
 function hexToVec3(hex: string): [number, number, number] {
   const c = hex.replace('#', '').trim()
@@ -175,11 +152,7 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
   } = props
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  // Bump on cleanup so the next mount renders a FRESH <canvas> element:
-  // cleanup loses the WebGL context, and a lost context can never be
-  // recovered on the same element (React StrictMode remounts in dev).
   const [mountId, setMountId] = useState(0)
-  // keep latest props without re-initializing the ogl context
   const propsRef = useRef<PrismaticBurstProps>(props)
   useEffect(() => {
     propsRef.current = props
@@ -210,10 +183,6 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
     const camera = new Camera(gl, { fov: 45 })
     camera.position.z = 1
 
-    // Custom fullscreen triangle (clip-space, no camera matrices needed).
-    // Per task instructions we use the Geometry class directly to avoid any
-    // Triangle import ambiguity. The vertex shader outputs clip-space coords
-    // directly, so we disable frustum culling on the mesh.
     const geometry = new Geometry(gl, {
       position: { size: 2, data: new Float32Array([-1, -1, 3, -1, -1, 3]) },
     })
@@ -240,10 +209,6 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
     const mesh = new Mesh(gl, { geometry, program, frustumCulled: false })
 
     const resize = () => {
-      // The canvas is position:absolute with inset:0 + width:100%/height:100%
-      // inside a fixed full-viewport parent. canvas.clientWidth can lag or
-      // report the default 300x150 before CSS layout settles, so always
-      // prefer the parent's measured size for the drawing buffer.
       const parent = canvas.parentElement
       let w: number
       let h: number
@@ -261,37 +226,23 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
     }
     resize()
     const ro = new ResizeObserver(resize)
-    // Observe the parent — it's the element whose size actually changes with
-    // the viewport (the canvas is an absolute fill inside it).
     if (canvas.parentElement) ro.observe(canvas.parentElement)
     ro.observe(canvas)
 
-    // Hover damp: pointer move nudges uOffset and ramps a hover intensity
-    // toward 1; pointer leave ramps it back to 0. The render loop applies a
-    // dampened lerp so motion feels weighted, not instant.
-    let targetHover = 0
-    let curHover = 0
-    const onMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect()
-      targetHover = 1
-      const x = ((e.clientX - rect.left) / (rect.width || 1) - 0.5) * 2
-      const y = -((e.clientY - rect.top) / (rect.height || 1) - 0.5) * 2
-      program.uniforms.uOffset.value = [x, y]
+    const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    let prefersReduced = reducedMotionQuery.matches
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      prefersReduced = e.matches
     }
-    const onLeave = () => {
-      targetHover = 0
-    }
-    canvas.addEventListener('pointermove', onMove)
-    canvas.addEventListener('pointerleave', onLeave)
+    reducedMotionQuery.addEventListener('change', onMotionChange)
 
     let raf = 0
-    const start = performance.now()
-    const loop = () => {
-      raf = requestAnimationFrame(loop)
-      const p = propsRef.current
+    let hidden = document.visibilityState === 'hidden'
+    let elapsed = 0
+    let lastTs = performance.now()
 
-      // live-update cheap-to-mutate uniforms so prop changes flow through
-      // without rebuilding the WebGL context.
+    const renderFrame = (now: number) => {
+      const p = propsRef.current
       program.uniforms.uIntensity.value = p.intensity ?? 1
       program.uniforms.uSpeed.value = p.speed ?? 0.3
       program.uniforms.uDistort.value = p.distort ?? 0
@@ -307,32 +258,52 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
         p.color2 ?? p.colors?.[2] ?? DEFAULT_COLOR2,
       )
 
-      const damp = p.hoverDampness ?? 0.25
-      curHover += (targetHover - curHover) * damp
-      program.uniforms.uHover.value = curHover
-
-      if (!(p.paused ?? false)) {
-        program.uniforms.uTime.value = (performance.now() - start) / 1000
+      const dt = Math.min(0.1, (now - lastTs) / 1000)
+      lastTs = now
+      if (!(p.paused ?? false) && !prefersReduced) {
+        elapsed += dt
+        program.uniforms.uTime.value = elapsed
       }
       renderer.render({ scene: mesh, camera })
     }
-    loop()
+
+    const loop = (now: number) => {
+      if (hidden) {
+        raf = 0
+        return
+      }
+      raf = requestAnimationFrame(loop)
+      renderFrame(now)
+    }
+
+    // Pause GPU shader completely when hidden in system tray or background tab.
+    const onVisibility = () => {
+      hidden = document.visibilityState === 'hidden'
+      if (!hidden && raf === 0) {
+        lastTs = performance.now()
+        raf = requestAnimationFrame(loop)
+      } else if (hidden && raf !== 0) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
+    if (!hidden) {
+      raf = requestAnimationFrame(loop)
+    }
 
     return () => {
-      cancelAnimationFrame(raf)
+      if (raf) cancelAnimationFrame(raf)
+      document.removeEventListener('visibilitychange', onVisibility)
+      reducedMotionQuery.removeEventListener('change', onMotionChange)
       ro.disconnect()
-      canvas.removeEventListener('pointermove', onMove)
-      canvas.removeEventListener('pointerleave', onLeave)
-      // Dispose ogl resources to avoid GPU leaks on unmount / hot reload,
-      // then lose the context and force a fresh canvas element for the
-      // next mount (see mountId above).
       geometry?.remove()
       program?.remove()
       const loseExt = gl.getExtension('WEBGL_lose_context')
       loseExt?.loseContext?.()
       setMountId((m) => m + 1)
     }
-    // init once; prop updates flow via propsRef
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -341,6 +312,7 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
       key={mountId}
       ref={canvasRef}
       className={className}
+      aria-hidden="true"
       style={{
         position: 'absolute',
         inset: 0,

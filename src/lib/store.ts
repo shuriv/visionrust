@@ -1,10 +1,11 @@
-// Vision VPN — Zustand store with persistence
-// Persists only UI prefs: sector, locale, theme, activeServerId.
-// Ephemeral state (connState, live traffic, ping) stays in-memory.
+// Vision VPN — Zustand store with persistence.
+// Persists UI prefs (sector, locale, theme, activeServerId).
+// Ephemeral runtime state (connState, live traffic, speed, ping, ipInfo) stays in-memory.
 
 import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type { Locale } from './i18n'
+import type { IpInfo } from './tauri-bridge'
 
 export type Sector = 'connect' | 'servers' | 'settings' | 'statistics'
 export type ConnState = 'disconnected' | 'connecting' | 'connected' | 'disconnecting'
@@ -31,49 +32,65 @@ interface VisionState {
   connectedAt: number | null
   setConnectedAt: (t: number | null) => void
 
-  // live traffic counters (ephemeral; backend byte counters not yet wired)
+  // live traffic counters & speed (populated from sing-box Clash API)
   liveUpload: number
   liveDownload: number
+  upBps: number
+  downBps: number
+  setLiveTraffic: (t: {
+    liveUpload: number
+    liveDownload: number
+    upBps: number
+    downBps: number
+  }) => void
   resetLive: () => void
 
-  // selected server for connect screen
-  pingMs: Record<string, number> // serverId -> latency
-  setPing: (id: string, ms: number) => void
+  // current exit IP info (on-demand / after connect)
+  ipInfo: IpInfo | null
+  setIpInfo: (info: IpInfo | null) => void
+
+  // latency cache: serverId -> ms (null = timed out / unreachable)
+  pingMs: Record<string, number | null>
+  setPing: (id: string, ms: number | null) => void
+  setPingsBatch: (map: Record<string, number | null>) => void
   removePing: (id: string) => void
 }
 
 export const useVisionStore = create<VisionState>()(
   persist(
     (set) => ({
-      // navigation
       sector: 'connect',
       setSector: (sector) => set({ sector }),
 
-      // locale + theme
       locale: 'en',
       setLocale: (locale) => set({ locale }),
       theme: 'system',
       setTheme: (theme) => set({ theme }),
 
-      // connection
       connState: 'disconnected',
       setConnState: (connState) => set({ connState }),
       activeServerId: null,
       setActiveServerId: (activeServerId) => set({ activeServerId }),
 
-      // session timing
       connectedAt: null,
       setConnectedAt: (connectedAt) => set({ connectedAt }),
 
-      // live traffic counters
       liveUpload: 0,
       liveDownload: 0,
-      resetLive: () => set({ liveUpload: 0, liveDownload: 0 }),
+      upBps: 0,
+      downBps: 0,
+      setLiveTraffic: ({ liveUpload, liveDownload, upBps, downBps }) =>
+        set({ liveUpload, liveDownload, upBps, downBps }),
+      resetLive: () => set({ liveUpload: 0, liveDownload: 0, upBps: 0, downBps: 0 }),
 
-      // ping map
+      ipInfo: null,
+      setIpInfo: (ipInfo) => set({ ipInfo }),
+
       pingMs: {},
       setPing: (id, ms) =>
         set((state) => ({ pingMs: { ...state.pingMs, [id]: ms } })),
+      setPingsBatch: (map) =>
+        set((state) => ({ pingMs: { ...state.pingMs, ...map } })),
       removePing: (id) =>
         set((state) => {
           if (!(id in state.pingMs)) return state
@@ -85,7 +102,6 @@ export const useVisionStore = create<VisionState>()(
     {
       name: 'vision-store',
       storage: createJSONStorage(() => localStorage),
-      // Only persist UI prefs + active server id.
       partialize: (state) => ({
         sector: state.sector,
         locale: state.locale,

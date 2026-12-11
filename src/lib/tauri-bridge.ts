@@ -1,28 +1,16 @@
-// tauri-bridge.ts — Frontend → backend bridge.
+// tauri-bridge.ts — Frontend -> backend bridge.
 //
-// Detects whether the app is running inside Tauri (desktop) or in a plain
-// browser (web preview). When in Tauri, calls the Rust commands that manage
-// sing-box + SQLite. When in a browser, falls back to the HTTP API routes
-// (the simulated demo backend) so the preview still works.
-//
-// There is ONE canonical data model here (snake_case, mirroring the Rust
-// structs in src-tauri/src/config.rs + storage.rs). Browser/Prisma rows
-// (camelCase) are adapted into it at this boundary — views must never
-// depend on which backend produced the data.
+// In Tauri (desktop & Android), calls Rust commands over IPC.
+// In a plain browser preview, gracefully falls back to Next.js API routes.
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
-// ---------------------------------------------------------------------------
-// Environment detection
-// ---------------------------------------------------------------------------
-
-/** True when running inside a Tauri desktop window. */
 export const isTauri =
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
 // ---------------------------------------------------------------------------
-// Canonical types — mirror the Rust structs exactly
+// Canonical types — mirror Rust structs in config.rs, storage.rs, vpn.rs
 // ---------------------------------------------------------------------------
 
 export interface VlessServer {
@@ -30,21 +18,21 @@ export interface VlessServer {
   name: string
   address: string
   port: number
-  uuid: string // VLESS/VMess UUID, password for Trojan/Hysteria2, SS password
-  encryption: string // VLESS encryption, VMess security, or SS method
-  network: string // tcp | ws | grpc | http | httpupgrade
-  flow: string // VLESS flow (e.g. xtls-rprx-vision)
+  uuid: string
+  encryption: string
+  network: string
+  flow: string
   sni: string
-  security: string // tls | reality | none
+  security: string
   ws_path: string
   ws_host: string
   grpc_service_name: string
   reality_public_key: string
   reality_short_id: string
   mtu: number
-  dns_servers: string // comma-separated
-  routing: string // bypass-lan | global | bypass-cn
-  protocol: string // vless | vmess | shadowsocks | trojan | hysteria2
+  dns_servers: string
+  routing: string
+  protocol: string // vless | vmess | shadowsocks | trojan | hysteria2 | tuic | wireguard
   alter_id: number
   obfs: string
   obfs_password: string
@@ -57,7 +45,15 @@ export interface VlessServer {
   server_ports: string
   plugin: string
   plugin_opts: string
+  tuic_congestion_control: string
+  tuic_udp_relay_mode: string
+  wg_private_key: string
+  wg_public_key: string
+  wg_preshared_key: string
+  wg_local_address: string
+  wg_reserved: string
   subscription_url: string
+  last_ping_ms: number | null
   is_active: boolean
   created_at: string
   updated_at: string
@@ -65,11 +61,125 @@ export interface VlessServer {
   sessions_count: number
 }
 
+export interface AppSettings {
+  connection_mode: 'proxy' | 'tun'
+  mixed_port: number
+  routing_mode: 'bypass-lan' | 'global' | 'bypass-ru' | 'bypass-cn'
+  dns_servers: string
+  ad_block: boolean
+  ipv6_enabled: boolean
+  kill_switch: boolean
+  mtu: number
+  log_level: 'debug' | 'info' | 'warn' | 'error'
+  minimize_to_tray: boolean
+  start_minimized: boolean
+  auto_connect: boolean
+  auto_switch: boolean
+  auto_switch_interval_sec: number
+  auto_switch_threshold_ms: number
+  auto_update_subs: boolean
+  custom_bypass_rules: string
+  custom_proxy_rules: string
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  connection_mode: 'proxy',
+  mixed_port: 2080,
+  routing_mode: 'bypass-lan',
+  dns_servers: 'https://1.1.1.1/dns-query,1.1.1.1',
+  ad_block: false,
+  ipv6_enabled: false,
+  kill_switch: true,
+  mtu: 1420,
+  log_level: 'info',
+  minimize_to_tray: true,
+  start_minimized: false,
+  auto_connect: false,
+  auto_switch: false,
+  auto_switch_interval_sec: 60,
+  auto_switch_threshold_ms: 450,
+  auto_update_subs: true,
+  custom_bypass_rules: '',
+  custom_proxy_rules: '',
+}
+
 export interface VpnStatus {
   connected: boolean
   server_id: string | null
+  server_name: string | null
   session_id: string | null
-  connected_at: number | null // seconds (backend) — convert to ms if needed
+  connected_at: number | null
+  connection_mode: string
+  upload_bytes: number
+  download_bytes: number
+  up_bps: number
+  down_bps: number
+}
+
+export interface TrafficEvent {
+  up_bps: number
+  down_bps: number
+  total_upload: number
+  total_download: number
+}
+
+export interface AutoSwitchEvent {
+  from_name: string
+  to_id: string
+  to_name: string
+  from_ms: number | null
+  to_ms: number
+  reason: string
+}
+
+export interface ConnectFastestResult {
+  server_id: string
+  server_name: string
+  latency_ms: number
+  session_id: string
+}
+
+export interface SystemInfo {
+  platform: string
+  arch: string
+  is_elevated: boolean
+  singbox_version: string | null
+}
+
+export interface ServerPingResult {
+  id: string
+  latency_ms: number | null
+  error: string | null
+}
+
+export interface IpInfo {
+  ip: string
+  country: string
+  country_code: string
+  city: string
+  isp: string
+}
+
+export interface SubscriptionInfo {
+  url: string
+  name: string
+  upload_bytes: number
+  download_bytes: number
+  total_bytes: number
+  expire_at: number
+  update_interval_hours: number
+  web_page_url: string
+  last_updated: string
+  server_count: number
+}
+
+export interface SubscriptionResult {
+  imported: number
+  failed: number
+  servers: VlessServer[]
+  errors: string[]
+  warnings: string[]
+  subscription: SubscriptionInfo | null
 }
 
 export interface Session {
@@ -104,7 +214,6 @@ export interface ServerConfig {
   updated_at: string
 }
 
-/** Build a complete canonical server from defaults + overrides. */
 export function makeServer(partial: Partial<VlessServer>): VlessServer {
   return {
     id: '',
@@ -123,7 +232,7 @@ export function makeServer(partial: Partial<VlessServer>): VlessServer {
     reality_public_key: '',
     reality_short_id: '',
     mtu: 1420,
-    dns_servers: '1.1.1.1,8.8.8.8',
+    dns_servers: 'https://1.1.1.1/dns-query,1.1.1.1',
     routing: 'bypass-lan',
     protocol: 'vless',
     alter_id: 0,
@@ -138,7 +247,15 @@ export function makeServer(partial: Partial<VlessServer>): VlessServer {
     server_ports: '',
     plugin: '',
     plugin_opts: '',
+    tuic_congestion_control: 'bbr',
+    tuic_udp_relay_mode: 'native',
+    wg_private_key: '',
+    wg_public_key: '',
+    wg_preshared_key: '',
+    wg_local_address: '',
+    wg_reserved: '',
     subscription_url: '',
+    last_ping_ms: null,
     is_active: false,
     created_at: '',
     updated_at: '',
@@ -149,11 +266,10 @@ export function makeServer(partial: Partial<VlessServer>): VlessServer {
 }
 
 // ---------------------------------------------------------------------------
-// Prisma (browser backend) → canonical adapters
+// Prisma (browser preview) adapters
 // ---------------------------------------------------------------------------
 
 type Rec = Record<string, unknown>
-
 function asRec(v: unknown): Rec {
   return v && typeof v === 'object' ? (v as Rec) : {}
 }
@@ -175,7 +291,6 @@ function fromPrismaServer(row: unknown): VlessServer {
     name: str(r.name),
     address: str(r.address),
     port: num(r.port, 443),
-    // Prisma keeps both userId and uuid in sync; uuid is canonical.
     uuid: str(r.uuid) || str(r.userId),
     encryption: str(r.encryption, 'none'),
     network: str(r.network, 'tcp'),
@@ -202,7 +317,7 @@ function fromPrismaServer(row: unknown): VlessServer {
     plugin_opts: str(r.pluginOpts),
     subscription_url: str(r.subscriptionUrl),
     mtu: num(r.mtu, 1420),
-    dns_servers: str(r.dnsServers, '1.1.1.1,8.8.8.8'),
+    dns_servers: str(r.dnsServers, 'https://1.1.1.1/dns-query,1.1.1.1'),
     routing: str(r.routing, 'bypass-lan'),
     alter_id: num(r.alterId),
     obfs: str(r.obfs),
@@ -219,7 +334,7 @@ function fromPrismaSession(row: unknown): Session {
     id: str(r.id),
     server_id: str(r.serverId) || str(r.server_id),
     connected_at: str(r.connectedAt) || str(r.connected_at),
-    disconnected: str(r.disconnected) ?? '',
+    disconnected: str(r.disconnected),
     upload_bytes: num(r.uploadBytes, num(r.upload_bytes)),
     download_bytes: num(r.downloadBytes, num(r.download_bytes)),
     duration_sec: num(r.durationSec, num(r.duration_sec)),
@@ -234,7 +349,7 @@ function fromPrismaConfig(row: unknown): ServerConfig {
     server_id: str(r.serverId) || str(r.server_id),
     name: str(r.name),
     mtu: num(r.mtu, 1420),
-    dns_servers: str(r.dnsServers) || str(r.dns_servers, '1.1.1.1,8.8.8.8'),
+    dns_servers: str(r.dnsServers) || str(r.dns_servers, 'https://1.1.1.1/dns-query,1.1.1.1'),
     routing: str(r.routing, 'bypass-lan'),
     auto_connect: bool(r.autoConnect, bool(r.auto_connect)),
     kill_switch: bool(r.killSwitch, bool(r.kill_switch, true)),
@@ -283,26 +398,79 @@ function toPrismaServerBody(s: VlessServer): Record<string, unknown> {
   }
 }
 
-/**
- * Parse a fetch Response: on success return parsed JSON (null for empty
- * bodies like 204); on failure throw the server's `{error}` message when
- * present so API errors are never silently swallowed.
- */
 async function fetchJson(r: Response): Promise<unknown> {
   if (r.ok) return r.json().catch(() => null)
   const data = (await r.json().catch(() => null)) as Rec | null
   throw new Error(str(data?.error) || `Request failed (${r.status})`)
 }
 
+const BROWSER_SETTINGS_KEY = 'vision-browser-app-settings'
+
 // ---------------------------------------------------------------------------
-// VPN commands
+// App Settings & System Commands
+// ---------------------------------------------------------------------------
+
+export async function getAppSettings(): Promise<AppSettings> {
+  if (isTauri) {
+    return invoke<AppSettings>('get_app_settings')
+  }
+  try {
+    const raw = localStorage.getItem(BROWSER_SETTINGS_KEY)
+    if (raw) return { ...DEFAULT_APP_SETTINGS, ...JSON.parse(raw) }
+  } catch {}
+  return { ...DEFAULT_APP_SETTINGS }
+}
+
+export async function saveAppSettings(settings: AppSettings): Promise<AppSettings> {
+  if (isTauri) {
+    return invoke<AppSettings>('save_app_settings', { settings })
+  }
+  try {
+    localStorage.setItem(BROWSER_SETTINGS_KEY, JSON.stringify(settings))
+  } catch {}
+  return settings
+}
+
+export async function getAutostartEnabled(): Promise<boolean> {
+  if (isTauri) {
+    return invoke<boolean>('get_autostart_enabled')
+  }
+  return false
+}
+
+export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
+  if (isTauri) {
+    return invoke<boolean>('set_autostart_enabled', { enabled })
+  }
+  return enabled
+}
+
+export async function getSystemInfo(): Promise<SystemInfo> {
+  if (isTauri) {
+    return invoke<SystemInfo>('get_system_info')
+  }
+  return {
+    platform: 'browser',
+    arch: 'web',
+    is_elevated: false,
+    singbox_version: null,
+  }
+}
+
+export async function quitApp(): Promise<void> {
+  if (isTauri) {
+    await invoke('quit_app')
+  }
+}
+
+// ---------------------------------------------------------------------------
+// VPN Commands
 // ---------------------------------------------------------------------------
 
 export async function vpnConnect(serverId: string): Promise<string> {
   if (isTauri) {
     return invoke<string>('vpn_connect', { serverId })
   }
-  // Browser fallback: create a session row via the HTTP API.
   const r = await fetch('/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -311,6 +479,18 @@ export async function vpnConnect(serverId: string): Promise<string> {
   const data = asRec(await fetchJson(r))
   const session = asRec(data.session)
   return str(data.id) || str(session.id)
+}
+
+export async function vpnConnectFastest(): Promise<ConnectFastestResult> {
+  if (isTauri) {
+    return invoke<ConnectFastestResult>('vpn_connect_fastest')
+  }
+  const servers = await listServers()
+  if (servers.length === 0) throw new Error('No servers available')
+  const first = servers[0]
+  await activateServer(first.id)
+  const sid = await vpnConnect(first.id)
+  return { server_id: first.id, server_name: first.name, latency_ms: 42, session_id: sid }
 }
 
 export async function vpnDisconnect(
@@ -341,27 +521,76 @@ export async function vpnStatus(): Promise<VpnStatus> {
   if (isTauri) {
     return invoke<VpnStatus>('vpn_status')
   }
-  return { connected: false, server_id: null, session_id: null, connected_at: null }
+  return {
+    connected: false,
+    server_id: null,
+    server_name: null,
+    session_id: null,
+    connected_at: null,
+    connection_mode: 'proxy',
+    upload_bytes: 0,
+    download_bytes: 0,
+    up_bps: 0,
+    down_bps: 0,
+  }
 }
 
-/**
- * Subscribe to backend VPN status changes (connect, disconnect, and —
- * critically — unexpected sing-box exit). Returns an unlisten function.
- * Must be registered at app level, not inside a sector view that unmounts.
- */
 export async function listenVpnStatus(
   callback: (status: VpnStatus) => void,
 ): Promise<UnlistenFn> {
   if (isTauri) {
-    return listen<VpnStatus>('vpn-status-changed', (event) => {
-      callback(event.payload)
-    })
+    return listen<VpnStatus>('vpn-status-changed', (e) => callback(e.payload))
+  }
+  return () => {}
+}
+
+export async function listenTraffic(
+  callback: (traffic: TrafficEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<TrafficEvent>('vpn-traffic', (e) => callback(e.payload))
+  }
+  return () => {}
+}
+
+export async function listenAutoSwitch(
+  callback: (ev: AutoSwitchEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<AutoSwitchEvent>('vpn-auto-switched', (e) => callback(e.payload))
+  }
+  return () => {}
+}
+
+export async function listenSettingsChanged(
+  callback: (settings: AppSettings) => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<AppSettings>('settings-changed', (e) => callback(e.payload))
+  }
+  return () => {}
+}
+
+export async function listenActiveServerChanged(
+  callback: (serverId: string) => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<string>('active-server-changed', (e) => callback(e.payload))
+  }
+  return () => {}
+}
+
+export async function listenImportUriRequested(
+  callback: (uri: string) => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<string>('import-uri-requested', (e) => callback(e.payload))
   }
   return () => {}
 }
 
 // ---------------------------------------------------------------------------
-// Server commands
+// Server Commands
 // ---------------------------------------------------------------------------
 
 export async function listServers(): Promise<VlessServer[]> {
@@ -425,7 +654,6 @@ export async function getActiveServer(): Promise<VlessServer | null> {
 
 export async function importVlessKey(uri: string): Promise<VlessServer> {
   if (isTauri) {
-    // Rust parses the URI and returns a VlessServer (not yet saved to DB).
     const server = await invoke<VlessServer>('import_vless_key', { uri })
     return createServer(server)
   }
@@ -435,11 +663,53 @@ export async function importVlessKey(uri: string): Promise<VlessServer> {
     body: JSON.stringify({ key: uri }),
   })
   const data = asRec(await fetchJson(r))
-  // The import route wraps the record: { server, parsed }.
   return fromPrismaServer(data.server ?? data)
 }
 
-/** TCP-connect latency in milliseconds. Throws on failure. */
+export async function importBulkUris(text: string): Promise<SubscriptionResult> {
+  if (isTauri) {
+    return invoke<SubscriptionResult>('import_bulk_uris', { text })
+  }
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.includes('://'))
+  const servers: VlessServer[] = []
+  const errors: string[] = []
+  for (const line of lines) {
+    try {
+      servers.push(await importVlessKey(line))
+    } catch (e) {
+      errors.push(String(e))
+    }
+  }
+  return {
+    imported: servers.length,
+    failed: errors.length,
+    servers,
+    errors,
+    warnings: [],
+    subscription: null,
+  }
+}
+
+export async function exportServerUri(id: string): Promise<string> {
+  if (isTauri) {
+    return invoke<string>('export_server_uri', { id })
+  }
+  const servers = await listServers()
+  const s = servers.find((x) => x.id === id)
+  if (!s) throw new Error('Server not found')
+  return `${s.protocol}://${s.uuid}@${s.address}:${s.port}#${encodeURIComponent(s.name)}`
+}
+
+export async function previewSingboxConfig(id: string): Promise<string> {
+  if (isTauri) {
+    return invoke<string>('preview_singbox_config', { id })
+  }
+  return JSON.stringify({ note: 'sing-box config preview requires desktop app' }, null, 2)
+}
+
 export async function pingServer(id: string): Promise<number> {
   if (isTauri) {
     return invoke<number>('ping_server', { id })
@@ -450,8 +720,79 @@ export async function pingServer(id: string): Promise<number> {
   return latency
 }
 
+export async function pingAllServers(): Promise<ServerPingResult[]> {
+  if (isTauri) {
+    return invoke<ServerPingResult[]>('ping_all_servers')
+  }
+  const servers = await listServers()
+  return Promise.all(
+    servers.map(async (s) => {
+      try {
+        const ms = await pingServer(s.id)
+        return { id: s.id, latency_ms: ms, error: null }
+      } catch (e) {
+        return { id: s.id, latency_ms: null, error: String(e) }
+      }
+    }),
+  )
+}
+
+export async function checkIpInfo(): Promise<IpInfo> {
+  if (isTauri) {
+    return invoke<IpInfo>('check_ip_info')
+  }
+  const r = await fetch('https://ipwho.is/')
+  if (!r.ok) throw new Error('IP check failed')
+  const d = asRec(await r.json())
+  const conn = asRec(d.connection)
+  return {
+    ip: str(d.ip),
+    country: str(d.country),
+    country_code: str(d.country_code),
+    city: str(d.city),
+    isp: str(conn.isp),
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Per-server config commands
+// Subscriptions
+// ---------------------------------------------------------------------------
+
+export async function importSubscription(url: string): Promise<SubscriptionResult> {
+  if (isTauri) {
+    return invoke<SubscriptionResult>('import_subscription', { url })
+  }
+  const r = await fetch(url)
+  if (!r.ok) throw new Error('Failed to fetch subscription')
+  const text = await r.text()
+  return importBulkUris(text)
+}
+
+export async function listSubscriptions(): Promise<SubscriptionInfo[]> {
+  if (isTauri) {
+    return invoke<SubscriptionInfo[]>('list_subscriptions')
+  }
+  return []
+}
+
+export async function refreshAllSubscriptions(): Promise<number> {
+  if (isTauri) {
+    return invoke<number>('refresh_all_subscriptions')
+  }
+  return 0
+}
+
+export async function deleteSubscription(
+  url: string,
+  deleteServers: boolean,
+): Promise<void> {
+  if (isTauri) {
+    await invoke('delete_subscription', { url, deleteServers })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Per-server Configs
 // ---------------------------------------------------------------------------
 
 export async function listServerConfigs(serverId: string): Promise<ServerConfig[]> {
@@ -500,86 +841,7 @@ export async function deleteServerConfig(id: string, serverId?: string): Promise
 }
 
 // ---------------------------------------------------------------------------
-// Subscription import — fetch a URL and import all servers from it
-// ---------------------------------------------------------------------------
-
-export interface SubscriptionResult {
-  imported: number
-  failed: number
-  servers: VlessServer[]
-  errors: string[]
-  warnings: string[]
-}
-
-export async function importSubscription(url: string): Promise<SubscriptionResult> {
-  if (isTauri) {
-    return invoke<SubscriptionResult>('import_subscription', { url })
-  }
-  // Browser fallback: fetch the URL from the browser, parse vless:// lines.
-  // (Desktop mode uses the full Rust parser for all protocols + Xray JSON.)
-  const r = await fetch(url)
-  if (!r.ok) throw new Error('Failed to fetch subscription')
-  const text = await r.text()
-
-  let content = text
-  try {
-    // Accept URL-safe alphabet and missing padding (common in panels).
-    const normalized = text.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/')
-    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4)
-    const decoded = atob(padded)
-    if (decoded.includes('vless://')) content = decoded
-  } catch {
-    // not base64 — use raw text
-  }
-
-  const servers: VlessServer[] = []
-  const errors: string[] = []
-  let failed = 0
-
-  for (const line of content.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-    if (trimmed.startsWith('vless://')) {
-      try {
-        const u = new URL(trimmed)
-        const server = makeServer({
-          id: crypto.randomUUID(),
-          name: decodeURIComponent(u.hash.slice(1)) || `${u.hostname}:${u.port}`,
-          address: u.hostname,
-          port: Number(u.port) || 443,
-          uuid: decodeURIComponent(u.username),
-          encryption: u.searchParams.get('encryption') || 'none',
-          network: u.searchParams.get('type') || 'tcp',
-          flow: u.searchParams.get('flow') || '',
-          sni: u.searchParams.get('sni') || '',
-          security: u.searchParams.get('security') || 'none',
-          ws_path: u.searchParams.get('path') || '',
-          ws_host: u.searchParams.get('host') || '',
-          grpc_service_name: u.searchParams.get('serviceName') || '',
-          reality_public_key: u.searchParams.get('pbk') || '',
-          reality_short_id: u.searchParams.get('sid') || '',
-          tls_insecure: ['1', 'true'].includes(
-            (u.searchParams.get('allowInsecure') || '').toLowerCase(),
-          ),
-          alpn: u.searchParams.get('alpn') || '',
-          utls_fingerprint: u.searchParams.get('fp') || 'chrome',
-        })
-        servers.push(await createServer(server))
-      } catch (e) {
-        failed++
-        errors.push(`Failed to parse: ${e}`)
-      }
-    } else if (trimmed.includes('://')) {
-      failed++
-      errors.push(`Unsupported link: ${trimmed.split('://')[0]}`)
-    }
-  }
-
-  return { imported: servers.length, failed, servers, errors, warnings: [] }
-}
-
-// ---------------------------------------------------------------------------
-// Session commands
+// Sessions & Logs
 // ---------------------------------------------------------------------------
 
 export async function listSessions(range?: string): Promise<Session[]> {
@@ -605,11 +867,6 @@ export async function getSessionStats(range?: string): Promise<SessionStats> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Log commands — real-time sing-box log streaming (Tauri only)
-// ---------------------------------------------------------------------------
-
-/** Fetch all buffered log lines. */
 export async function getLogs(): Promise<string[]> {
   if (isTauri) {
     return invoke<string[]>('get_logs')
@@ -617,23 +874,15 @@ export async function getLogs(): Promise<string[]> {
   return []
 }
 
-/** Clear the log buffer. */
 export async function clearLogs(): Promise<void> {
   if (isTauri) {
     await invoke('clear_logs')
   }
 }
 
-/**
- * Subscribe to real-time sing-box log events.
- * Returns an unlisten function — call it to stop listening.
- * Only works in Tauri; in browser preview the callback is never called.
- */
 export async function listenLogs(callback: (line: string) => void): Promise<UnlistenFn> {
   if (isTauri) {
-    return listen<string>('singbox-log', (event) => {
-      callback(event.payload)
-    })
+    return listen<string>('singbox-log', (event) => callback(event.payload))
   }
   return () => {}
 }

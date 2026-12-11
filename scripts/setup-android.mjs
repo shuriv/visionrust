@@ -36,15 +36,22 @@ if (!gradle.includes('hev-socks5-tunnel.aar')) {
 }
 
 if (!gradle.includes('useLegacyPackaging')) {
-  gradle = gradle.replace(
-    /android\s*\{/,
-    `android {
+  if (/^\s*packaging\s*\{/m.test(gradle)) {
+    gradle = gradle.replace(
+      /^(\s*packaging\s*\{)/m,
+      `$1\n        jniLibs {\n            useLegacyPackaging = true\n        }`,
+    )
+  } else {
+    gradle = gradle.replace(
+      /^android\s*\{/m,
+      `android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
         }
     }`,
-  )
+    )
+  }
 }
 
 writeFileSync(gradlePath, gradle, 'utf8')

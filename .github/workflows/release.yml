@@ -209,26 +209,38 @@ jobs:
           node-version: 20
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
       - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Locate or install Android NDK
         shell: bash
         run: |
           set -euo pipefail
-          NDK_DIR="$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
-          if [ -z "$NDK_DIR" ]; then
-            yes | sdkmanager "ndk;27.2.12479018" >/dev/null
-            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Found sdkmanager: $SDKMANAGER"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+
+          NDK_DIR="$(ls -d "$SDK/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$NDK_DIR" ] && [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" "ndk;27.2.12479018" >/dev/null
+            NDK_DIR="$SDK/ndk/27.2.12479018"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "::error::Android NDK not found under $SDK/ndk"
+            exit 1
           fi
           echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
-          echo "Using NDK at $NDK_DIR"
+          echo "Using Android SDK=$SDK, NDK=$NDK_DIR"
+          ls -la "$SDK/build-tools" "$SDK/platforms" || true
 
       - name: Setup Rust with Android targets
         uses: dtolnay/rust-toolchain@stable
@@ -249,7 +261,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bunx tauri android init --ci
+          bunx tauri android init --ci --skip-targets-install
           node scripts/setup-android.mjs
 
       - name: Download Android sing-box binaries & hev-socks5-tunnel.aar
@@ -319,6 +331,9 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify "android-dist/Vision-${TAG}-android-universal.apk"
 
           cp "$AAB_IN" "android-dist/Vision-${TAG}-android-universal.aab"
+          jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore "$KEYSTORE" -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+            "android-dist/Vision-${TAG}-android-universal.aab" "$KEY_ALIAS"
           ls -lh android-dist/
 
       - name: Upload Android APK & AAB to GitHub Release

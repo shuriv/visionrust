@@ -17,6 +17,14 @@ interface ParsedVless {
   sni: string
   remarks: string
   name: string
+  wsPath: string
+  wsHost: string
+  grpcServiceName: string
+  realityPublicKey: string
+  realityShortId: string
+  tlsInsecure: boolean
+  alpn: string
+  utlsFingerprint: string
 }
 
 function parseVlessKey(raw: string): ParsedVless {
@@ -44,7 +52,23 @@ function parseVlessKey(raw: string): ParsedVless {
   const hashName = url.hash.replace(/^#/, '')
   const name = hashName ? decodeURIComponent(hashName) : `${address}:${port}`
 
-  return { userId, address, port, encryption, security, network, flow, sni, remarks, name }
+  const wsPath = url.searchParams.get('path') || ''
+  const wsHost = url.searchParams.get('host') || ''
+  const grpcServiceName =
+    url.searchParams.get('serviceName') || url.searchParams.get('authority') || ''
+  const realityPublicKey = url.searchParams.get('pbk') || ''
+  const realityShortId = url.searchParams.get('sid') || ''
+  const tlsInsecure = ['1', 'true'].includes(
+    (url.searchParams.get('allowInsecure') || '').toLowerCase(),
+  )
+  const alpn = url.searchParams.get('alpn') || ''
+  const utlsFingerprint = url.searchParams.get('fp') || 'chrome'
+
+  return {
+    userId, address, port, encryption, security, network, flow, sni, remarks,
+    name, wsPath, wsHost, grpcServiceName, realityPublicKey, realityShortId,
+    tlsInsecure, alpn, utlsFingerprint,
+  }
 }
 
 // POST /api/servers/import — parse a vless:// URI and create a server (isActive=false)
@@ -65,27 +89,49 @@ export async function POST(req: NextRequest) {
       return err(msg, 400)
     }
 
-    const created = await db.server.create({
-      data: {
-        name: parsed.name,
+    const data = {
+      name: parsed.name,
+      address: parsed.address,
+      port: parsed.port,
+      userId: parsed.userId,
+      uuid: parsed.userId,
+      encryption: parsed.encryption,
+      network: parsed.network,
+      flow: parsed.flow,
+      sni: parsed.sni,
+      remarks: parsed.remarks,
+      isActive: false,
+      protocol: 'vless',
+      security: parsed.security,
+      wsPath: parsed.wsPath,
+      wsHost: parsed.wsHost,
+      grpcServiceName: parsed.grpcServiceName,
+      realityPublicKey: parsed.realityPublicKey,
+      realityShortId: parsed.realityShortId,
+      tlsInsecure: parsed.tlsInsecure,
+      alpn: parsed.alpn,
+      utlsFingerprint: parsed.utlsFingerprint,
+    }
+
+    // Dedupe on the natural key (same endpoint + identity): re-importing
+    // the same key updates the existing row instead of duplicating it.
+    const existing = await db.server.findFirst({
+      where: {
         address: parsed.address,
         port: parsed.port,
         userId: parsed.userId,
-        uuid: parsed.userId,
-        encryption: parsed.encryption,
-        network: parsed.network,
-        flow: parsed.flow,
-        sni: parsed.sni,
-        remarks: parsed.remarks,
-        isActive: false,
+        protocol: 'vless',
       },
     })
+    if (existing) {
+      const updated = await db.server.update({ where: { id: existing.id }, data })
+      return NextResponse.json({ server: updated, parsed }, { status: 200 })
+    }
+
+    const created = await db.server.create({ data })
 
     // Include parsed fields alongside the record for debugging / UI preview.
-    return NextResponse.json(
-      { server: created, parsed: { ...parsed, security: parsed.security } },
-      { status: 201 },
-    )
+    return NextResponse.json({ server: created, parsed }, { status: 201 })
   } catch (e) {
     if (isNotFound(e)) return err('Not found', 404)
     console.error('[POST /api/servers/import]', e)

@@ -23,4 +23,19 @@ cpSync(join(root, 'public'), join(standalone, 'public'), {
   force: true,
 })
 
-console.log('[prepare-standalone] Copied static assets into .next/standalone')
+// The browser-preview backend (Prisma/SQLite) must work from the standalone
+// layout too: mirror prisma/, db/ and .env next to server.js. db.ts anchors
+// the SQLite path by walking up from cwd looking for exactly this layout.
+cpSync(join(root, 'prisma'), join(standalone, 'prisma'), {
+  recursive: true,
+  force: true,
+})
+const dbDir = join(root, 'db')
+if (existsSync(join(dbDir, 'custom.db'))) {
+  cpSync(dbDir, join(standalone, 'db'), { recursive: true, force: true })
+}
+if (existsSync(join(root, '.env'))) {
+  cpSync(join(root, '.env'), join(standalone, '.env'), { force: true })
+}
+
+console.log('[prepare-standalone] Copied static assets + prisma/db into .next/standalone')

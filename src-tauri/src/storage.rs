@@ -237,18 +237,48 @@ fn row_to_server(row: &rusqlite::Row) -> rusqlite::Result<VlessServer> {
 /// Insert one server. `replace` selects INSERT OR REPLACE (subscription
 /// imports keyed on the deterministic natural ID) vs plain INSERT
 /// (manual creation, where a PK clash is a user-facing duplicate error).
-fn insert_server(conn: &Connection, s: &VlessServer, replace: bool) -> Result<(), String> {
-    let verb = if replace { "INSERT OR REPLACE" } else { "INSERT" };
-    let sql = format!(
-        "{} INTO servers (id, name, address, port, uuid, encryption, network, flow, sni, \
+#[derive(Clone, Copy, PartialEq)]
+enum InsertMode {
+    Replace,
+    /// Insert, or update every mutable field on PK conflict — used by
+    /// create_server so re-importing the same key (deterministic natural
+    /// ID) updates in place instead of failing, while preserving
+    /// is_active and created_at.
+    Upsert,
+}
+
+fn insert_server(conn: &Connection, s: &VlessServer, mode: InsertMode) -> Result<(), String> {
+    const COLS: &str = "id, name, address, port, uuid, encryption, network, flow, sni, \
          security, ws_path, ws_host, grpc_service_name, reality_public_key, reality_short_id, \
          mtu, dns_servers, routing, is_active, protocol, alter_id, obfs, obfs_password, \
          up_mbps, down_mbps, tls_insecure, alpn, utls_fingerprint, pin_sha256, server_ports, \
-         plugin, plugin_opts, subscription_url) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-         ?17, ?18, 0, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)",
-        verb
-    );
+         plugin, plugin_opts, subscription_url";
+    const VALS: &str = "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+         ?17, ?18, 0, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33";
+    let sql = match mode {
+        InsertMode::Replace => {
+            format!("INSERT OR REPLACE INTO servers ({}) VALUES ({})", COLS, VALS)
+        }
+        InsertMode::Upsert => format!(
+            "INSERT INTO servers ({}) VALUES ({}) ON CONFLICT(id) DO UPDATE SET \
+             name=excluded.name, address=excluded.address, port=excluded.port, \
+             uuid=excluded.uuid, encryption=excluded.encryption, network=excluded.network, \
+             flow=excluded.flow, sni=excluded.sni, security=excluded.security, \
+             ws_path=excluded.ws_path, ws_host=excluded.ws_host, \
+             grpc_service_name=excluded.grpc_service_name, \
+             reality_public_key=excluded.reality_public_key, \
+             reality_short_id=excluded.reality_short_id, mtu=excluded.mtu, \
+             dns_servers=excluded.dns_servers, routing=excluded.routing, \
+             protocol=excluded.protocol, alter_id=excluded.alter_id, obfs=excluded.obfs, \
+             obfs_password=excluded.obfs_password, up_mbps=excluded.up_mbps, \
+             down_mbps=excluded.down_mbps, tls_insecure=excluded.tls_insecure, \
+             alpn=excluded.alpn, utls_fingerprint=excluded.utls_fingerprint, \
+             pin_sha256=excluded.pin_sha256, server_ports=excluded.server_ports, \
+             plugin=excluded.plugin, plugin_opts=excluded.plugin_opts, \
+             subscription_url=excluded.subscription_url, updated_at=datetime('now')",
+            COLS, VALS
+        ),
+    };
     conn.execute(
         &sql,
         params![
@@ -289,18 +319,6 @@ pub fn list_servers(db: tauri::State<'_, DbState>) -> Result<Vec<VlessServer>, S
     Ok(servers)
 }
 
-#[tauri::command]
-pub fn get_server_by_id(
-    db: tauri::State<'_, DbState>,
-    id: String,
-) -> Result<VlessServer, String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
-    let sql = format!("SELECT {} FROM servers WHERE id = ?1", SERVER_COLUMNS);
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    stmt.query_row(params![id], row_to_server)
-        .map_err(|e| format!("Server not found: {}", e))
-}
-
 /// Internal helper (no Tauri state argument) — used by vpn.rs.
 /// Goes through the shared managed connection instead of opening a
 /// second one (which caused spurious SQLITE_BUSY failures).
@@ -326,7 +344,7 @@ pub fn create_server(
         server.id = uuid::Uuid::new_v4().to_string();
     }
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    insert_server(&conn, &server, false)?;
+    insert_server(&conn, &server, InsertMode::Upsert)?;
     Ok(server)
 }
 
@@ -733,6 +751,7 @@ pub struct SubscriptionResult {
     pub failed: usize,
     pub servers: Vec<VlessServer>,
     pub errors: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Fetch a subscription URL and import all servers from it.
@@ -822,7 +841,7 @@ pub async fn import_subscription(
 
     // --- Step 3: Parse servers ---
     let mut servers: Vec<VlessServer> = Vec::new();
-    let mut errors: Vec<String> = warnings;
+    let mut errors: Vec<String> = Vec::new();
     let mut failed = 0usize;
 
     let trimmed = content.trim();
@@ -890,7 +909,7 @@ pub async fn import_subscription(
     if valid.is_empty() {
         // Keep any previously imported servers for this URL untouched.
         log::info!("[subscription] No valid servers parsed ({} failed)", failed);
-        return Ok(SubscriptionResult { imported: 0, failed, servers: valid, errors });
+        return Ok(SubscriptionResult { imported: 0, failed, servers: valid, errors, warnings });
     }
 
     // --- Step 4: Save transactionally, prune stale entries ---
@@ -920,7 +939,7 @@ pub async fn import_subscription(
     };
 
     for server in &valid {
-        insert_server(&tx, server, true)?;
+        insert_server(&tx, server, InsertMode::Replace)?;
     }
 
     let new_ids: std::collections::HashSet<&str> =
@@ -947,7 +966,7 @@ pub async fn import_subscription(
     let imported = valid.len();
     log::info!("[subscription] Imported {} servers ({} failed)", imported, failed);
 
-    Ok(SubscriptionResult { imported, failed, servers: valid, errors })
+    Ok(SubscriptionResult { imported, failed, servers: valid, errors, warnings })
 }
 
 /// Decode a subscription payload following the standard algorithm:

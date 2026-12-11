@@ -15,6 +15,23 @@ export function ok<T>(data: T, status = 200) {
 }
 
 /**
+ * Trimmed string field from an untrusted body, or the default when the
+ * value is missing/not a non-empty string.
+ */
+export function strField(v: unknown, dflt: string): string {
+  return typeof v === 'string' && v.trim() ? v.trim() : dflt
+}
+
+/**
+ * Integer field from an untrusted body (number or numeric string),
+ * or the default when missing/invalid.
+ */
+export function intField(v: unknown, dflt: number): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
+  return Number.isInteger(n) ? n : dflt
+}
+
+/**
  * Returns true when the value is a Prisma "record not found" error (P2025).
  */
 export function isNotFound(e: unknown): boolean {

@@ -113,7 +113,10 @@ export default function Home() {
       cancelled = true
       unlisten?.()
     }
-  }, [t])
+    // Re-register only on locale change (fresh `t` closure); `t` itself is
+    // recreated every render by useT(), so depending on it would churn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locale])
 
   return (
     <main className="relative min-h-screen w-full overflow-x-hidden">

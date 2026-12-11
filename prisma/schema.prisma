@@ -23,10 +23,35 @@ model Server {
   sni        String   @default("")
   remarks    String   @default("")
   isActive   Boolean  @default(false)
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-  configs    Config[]
-  sessions   Session[]
+  // Extended fields mirroring the canonical (Rust) model, so the browser
+  // preview backend round-trips servers without dropping transport/TLS data.
+  protocol          String  @default("vless")
+  security          String  @default("none")
+  wsPath            String  @default("")
+  wsHost            String  @default("")
+  grpcServiceName   String  @default("")
+  realityPublicKey  String  @default("")
+  realityShortId    String  @default("")
+  tlsInsecure       Boolean @default(false)
+  alpn              String  @default("")
+  utlsFingerprint   String  @default("chrome")
+  pinSha256         String  @default("")
+  serverPorts       String  @default("")
+  plugin            String  @default("")
+  pluginOpts        String  @default("")
+  subscriptionUrl   String  @default("")
+  mtu               Int     @default(1420)
+  dnsServers        String  @default("1.1.1.1,8.8.8.8")
+  routing           String  @default("bypass-lan")
+  alterId           Int     @default(0)
+  obfs              String  @default("")
+  obfsPassword      String  @default("")
+  upMbps            Int     @default(0)
+  downMbps          Int     @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  configs           Config[]
+  sessions          Session[]
 }
 
 model Config {

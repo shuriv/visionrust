@@ -65,7 +65,6 @@ pub fn run() {
             vpn::clear_logs,
             // Servers
             storage::list_servers,
-            storage::get_server_by_id,
             storage::create_server,
             storage::update_server,
             storage::delete_server,

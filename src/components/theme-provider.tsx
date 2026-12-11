@@ -1,18 +1,20 @@
 'use client'
 
 import { ThemeProvider as NextThemesProvider } from 'next-themes'
-import { useEffect } from 'react'
 import { useVisionStore } from '@/lib/store'
 
 /**
  * Theme provider that bridges next-themes with the Zustand store.
  *
- * - next-themes owns the actual `.dark` class on <html>.
- * - The Zustand store owns the user's *preference* (light/dark/system) so the
- *   Settings view can render the correct highlighted option and so the
- *   preference persists across reloads alongside the rest of the UI state.
+ * - next-themes is the sole owner of the `.dark` class on <html>
+ *   (attribute="class", enableSystem follows OS flips live).
+ * - The Zustand store keeps the user's *preference* (light/dark/system)
+ *   so Settings can render the highlighted option and so it persists
+ *   alongside the rest of the UI state. Settings mirrors every change
+ *   into next-themes via setTheme().
  *
- * On mount we sync next-themes to the persisted preference once.
+ * There is intentionally no manual class toggling here — duplicating
+ * next-themes' job caused stale themes on OS switches.
  */
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const theme = useVisionStore((s) => s.theme)
@@ -24,25 +26,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       enableSystem
       disableTransitionOnChange
     >
-      <ThemeSync>{children}</ThemeSync>
+      {children}
     </NextThemesProvider>
   )
-}
-
-/** Applies the persisted theme preference to next-themes on first mount. */
-function ThemeSync({ children }: { children: React.ReactNode }) {
-  const theme = useVisionStore((s) => s.theme)
-
-  useEffect(() => {
-    // Apply on mount + whenever the user changes the preference via Settings.
-    const root = document.documentElement
-    const apply = () => {
-      const mq = window.matchMedia('(prefers-color-scheme: dark)')
-      const isDark = theme === 'dark' || (theme === 'system' && mq.matches)
-      root.classList.toggle('dark', isDark)
-    }
-    apply()
-  }, [theme])
-
-  return <>{children}</>
 }

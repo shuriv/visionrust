@@ -232,6 +232,7 @@ export function ServersView() {
   const setActiveServerId = useVisionStore((s) => s.setActiveServerId)
   const pingMs = useVisionStore((s) => s.pingMs)
   const setPing = useVisionStore((s) => s.setPing)
+  const removePing = useVisionStore((s) => s.removePing)
 
   const [keyInput, setKeyInput] = useState('')
   const [subInput, setSubInput] = useState('')
@@ -268,7 +269,10 @@ export function ServersView() {
 
   const deleteMut = useMutation({
     mutationFn: bridgeDeleteServer,
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
+      // Never leave the store pointing at a deleted server.
+      if (id === activeServerId) setActiveServerId(null)
+      removePing(id)
       qc.invalidateQueries({ queryKey: ['servers'] })
       toast.success(t('servers.deleted'))
       setDeleteServer(null)
@@ -312,6 +316,9 @@ export function ServersView() {
       }
       if (result.failed > 0) {
         toast.error(`${result.failed} ${t('servers.subscriptionFailedCount')}`)
+      }
+      for (const w of result.warnings ?? []) {
+        toast.warning(w)
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t('servers.subscriptionFailed'))
@@ -560,6 +567,8 @@ function ServerCard({
   onDelete,
 }: ServerCardProps) {
   const { t } = useT()
+  const connState = useVisionStore((s) => s.connState)
+  const busy = connState === 'connected' || connState === 'connecting'
   const active = server.is_active
 
   return (
@@ -605,7 +614,7 @@ function ServerCard({
               <Pencil size={14} /> {t('servers.edit')}
             </DropdownMenuItem>
             {!(server.is_active) && (
-              <DropdownMenuItem onClick={onActivate}>
+              <DropdownMenuItem onClick={onActivate} disabled={busy}>
                 <Star size={14} /> {t('servers.makeActive')}
               </DropdownMenuItem>
             )}
@@ -613,7 +622,11 @@ function ServerCard({
               <Settings2 size={14} /> {t('servers.configure')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onClick={onDelete}>
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={onDelete}
+              disabled={active && busy}
+            >
               <Trash2 size={14} /> {t('servers.delete')}
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -673,7 +686,7 @@ function ServerCard({
             size="sm"
             variant="outline"
             onClick={onActivate}
-            disabled={activating}
+            disabled={activating || busy}
             className="gap-1.5"
           >
             {activating ? (

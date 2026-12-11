@@ -1,18 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { err, isNotFound } from '@/lib/api-helpers'
+import { err, isNotFound, strField, intField } from '@/lib/api-helpers'
 
 interface CreateServerBody {
   name?: unknown
   address?: unknown
   port?: unknown
   userId?: unknown
+  uuid?: unknown
   encryption?: unknown
   network?: unknown
   flow?: unknown
   sni?: unknown
   remarks?: unknown
   isActive?: unknown
+  protocol?: unknown
+  security?: unknown
+  wsPath?: unknown
+  wsHost?: unknown
+  grpcServiceName?: unknown
+  realityPublicKey?: unknown
+  realityShortId?: unknown
+  tlsInsecure?: unknown
+  alpn?: unknown
+  utlsFingerprint?: unknown
+  pinSha256?: unknown
+  serverPorts?: unknown
+  plugin?: unknown
+  pluginOpts?: unknown
+  subscriptionUrl?: unknown
+  mtu?: unknown
+  dnsServers?: unknown
+  routing?: unknown
+  alterId?: unknown
+  obfs?: unknown
+  obfsPassword?: unknown
+  upMbps?: unknown
+  downMbps?: unknown
 }
 
 // GET /api/servers — list all servers, newest first, with counts
@@ -51,7 +75,7 @@ export async function POST(req: NextRequest) {
         : typeof port === 'string'
           ? Number(port)
           : NaN
-    if (!Number.isFinite(portNum) || portNum <= 0 || portNum > 65535)
+    if (!Number.isInteger(portNum) || portNum <= 0 || portNum > 65535)
       return err('Field "port" must be an integer between 1 and 65535')
 
     const isActive = body.isActive === true
@@ -84,6 +108,29 @@ export async function POST(req: NextRequest) {
           remarks:
             typeof body.remarks === 'string' ? body.remarks.trim() : '',
           isActive,
+          protocol: strField(body.protocol, 'vless'),
+          security: strField(body.security, 'none'),
+          wsPath: strField(body.wsPath, ''),
+          wsHost: strField(body.wsHost, ''),
+          grpcServiceName: strField(body.grpcServiceName, ''),
+          realityPublicKey: strField(body.realityPublicKey, ''),
+          realityShortId: strField(body.realityShortId, ''),
+          tlsInsecure: body.tlsInsecure === true,
+          alpn: strField(body.alpn, ''),
+          utlsFingerprint: strField(body.utlsFingerprint, 'chrome'),
+          pinSha256: strField(body.pinSha256, ''),
+          serverPorts: strField(body.serverPorts, ''),
+          plugin: strField(body.plugin, ''),
+          pluginOpts: strField(body.pluginOpts, ''),
+          subscriptionUrl: strField(body.subscriptionUrl, ''),
+          mtu: intField(body.mtu, 1420),
+          dnsServers: strField(body.dnsServers, '1.1.1.1,8.8.8.8'),
+          routing: strField(body.routing, 'bypass-lan'),
+          alterId: intField(body.alterId, 0),
+          obfs: strField(body.obfs, ''),
+          obfsPassword: strField(body.obfsPassword, ''),
+          upMbps: intField(body.upMbps, 0),
+          downMbps: intField(body.downMbps, 0),
         },
       })
     })

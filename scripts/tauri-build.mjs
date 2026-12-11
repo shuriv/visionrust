@@ -48,7 +48,7 @@ try {
     cwd: root,
     env: { ...process.env, TAURI_ENV: '1' },
   })
-} catch (e) {
+} catch {
   console.error('[tauri-build] Build failed')
   restore()
   process.exit(1)

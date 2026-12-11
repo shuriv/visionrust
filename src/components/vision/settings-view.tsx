@@ -114,10 +114,20 @@ export function SettingsView() {
 
   function handleClearCache() {
     queryClient.clear()
+    // Reset in-memory prefs AND persisted copies — removing only the
+    // localStorage key would be undone by the next persist write.
+    useVisionStore.setState({
+      sector: 'connect',
+      locale: 'en',
+      theme: 'system',
+      activeServerId: null,
+    })
+    setNextTheme('system')
+    void useVisionStore.persist.clearStorage()
     try {
-      localStorage.removeItem('vision-store')
+      localStorage.removeItem('theme')
     } catch {
-      // storage unavailable — the in-memory clear above already applied
+      // storage unavailable — the in-memory reset above already applied
     }
     toast.success(t('settings.cacheCleared'))
   }
@@ -210,7 +220,15 @@ export function SettingsView() {
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
       const data = (await r.json()) as { tag_name?: string }
       const latest = (data.tag_name ?? '').replace(/^v/, '')
-      if (latest && latest !== APP_VERSION) {
+      const isNewer = (a: string, b: string): boolean => {
+        const pa = a.split('.').map((n) => parseInt(n, 10) || 0)
+        const pb = b.split('.').map((n) => parseInt(n, 10) || 0)
+        for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+          if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)
+        }
+        return false
+      }
+      if (latest && isNewer(latest, APP_VERSION)) {
         toast.success(`${t('settings.updateAvailable')}: ${data.tag_name}`)
       } else {
         toast.success(t('settings.upToDate'))

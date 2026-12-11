@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
-import { Toaster } from "@/components/ui/toaster";
 import { Toaster as SonnerToaster } from "@/components/ui/sonner";
 import { Providers } from "@/components/providers";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -73,7 +72,6 @@ export default function RootLayout({
             {children}
           </ThemeProvider>
         </Providers>
-        <Toaster />
         <SonnerToaster />
       </body>
     </html>

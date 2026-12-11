@@ -31,16 +31,15 @@ interface VisionState {
   connectedAt: number | null
   setConnectedAt: (t: number | null) => void
 
-  // live traffic counters (ephemeral)
+  // live traffic counters (ephemeral; backend byte counters not yet wired)
   liveUpload: number
   liveDownload: number
-  addLiveUpload: (bytes: number) => void
-  addLiveDownload: (bytes: number) => void
   resetLive: () => void
 
   // selected server for connect screen
   pingMs: Record<string, number> // serverId -> latency
   setPing: (id: string, ms: number) => void
+  removePing: (id: string) => void
 }
 
 export const useVisionStore = create<VisionState>()(
@@ -69,16 +68,19 @@ export const useVisionStore = create<VisionState>()(
       // live traffic counters
       liveUpload: 0,
       liveDownload: 0,
-      addLiveUpload: (bytes) =>
-        set((state) => ({ liveUpload: state.liveUpload + bytes })),
-      addLiveDownload: (bytes) =>
-        set((state) => ({ liveDownload: state.liveDownload + bytes })),
       resetLive: () => set({ liveUpload: 0, liveDownload: 0 }),
 
       // ping map
       pingMs: {},
       setPing: (id, ms) =>
         set((state) => ({ pingMs: { ...state.pingMs, [id]: ms } })),
+      removePing: (id) =>
+        set((state) => {
+          if (!(id in state.pingMs)) return state
+          const next = { ...state.pingMs }
+          delete next[id]
+          return { pingMs: next }
+        }),
     }),
     {
       name: 'vision-store',

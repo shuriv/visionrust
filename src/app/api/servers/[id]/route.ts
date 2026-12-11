@@ -7,12 +7,36 @@ interface UpdateServerBody {
   address?: unknown
   port?: unknown
   userId?: unknown
+  uuid?: unknown
   encryption?: unknown
   network?: unknown
   flow?: unknown
   sni?: unknown
   remarks?: unknown
   isActive?: unknown
+  protocol?: unknown
+  security?: unknown
+  wsPath?: unknown
+  wsHost?: unknown
+  grpcServiceName?: unknown
+  realityPublicKey?: unknown
+  realityShortId?: unknown
+  tlsInsecure?: unknown
+  alpn?: unknown
+  utlsFingerprint?: unknown
+  pinSha256?: unknown
+  serverPorts?: unknown
+  plugin?: unknown
+  pluginOpts?: unknown
+  subscriptionUrl?: unknown
+  mtu?: unknown
+  dnsServers?: unknown
+  routing?: unknown
+  alterId?: unknown
+  obfs?: unknown
+  obfsPassword?: unknown
+  upMbps?: unknown
+  downMbps?: unknown
 }
 
 // GET /api/servers/[id] — one server with configs + recent sessions
@@ -63,13 +87,35 @@ export async function PUT(
     if (typeof body.flow === 'string') data.flow = body.flow.trim()
     if (typeof body.sni === 'string') data.sni = body.sni.trim()
     if (typeof body.remarks === 'string') data.remarks = body.remarks.trim()
+    // Extended canonical fields (kept in sync with the Rust model).
+    const stringFields = [
+      'protocol', 'security', 'wsPath', 'wsHost', 'grpcServiceName',
+      'realityPublicKey', 'realityShortId', 'alpn', 'utlsFingerprint',
+      'pinSha256', 'serverPorts', 'plugin', 'pluginOpts', 'subscriptionUrl',
+      'dnsServers', 'routing', 'obfs', 'obfsPassword',
+    ] as const
+    for (const f of stringFields) {
+      const v = body[f]
+      if (typeof v === 'string') data[f] = v.trim()
+    }
+    if (typeof body.tlsInsecure === 'boolean') data.tlsInsecure = body.tlsInsecure
+    const intFields = ['mtu', 'alterId', 'upMbps', 'downMbps'] as const
+    for (const f of intFields) {
+      const v = body[f]
+      if (v !== undefined) {
+        const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
+        if (!Number.isInteger(n) || n < 0)
+          return err(`Field "${f}" must be a non-negative integer`)
+        data[f] = n
+      }
+    }
     if (typeof body.port === 'number') {
-      if (!Number.isFinite(body.port) || body.port <= 0 || body.port > 65535)
+      if (!Number.isInteger(body.port) || body.port <= 0 || body.port > 65535)
         return err('Field "port" must be an integer between 1 and 65535')
       data.port = body.port
     } else if (typeof body.port === 'string') {
       const p = Number(body.port)
-      if (!Number.isFinite(p) || p <= 0 || p > 65535)
+      if (!Number.isInteger(p) || p <= 0 || p > 65535)
         return err('Field "port" must be an integer between 1 and 65535')
       data.port = p
     }

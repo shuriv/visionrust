@@ -696,10 +696,12 @@ function LogPanel() {
         return
       }
       append(line)
-    }).then((un) => {
-      if (cancelled) un()
-      else unlisten = un
     })
+      .then((un) => {
+        if (cancelled) un()
+        else unlisten = un
+      })
+      .catch(() => {})
 
     return () => {
       cancelled = true

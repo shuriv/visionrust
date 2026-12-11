@@ -186,6 +186,29 @@ function fromPrismaServer(row: unknown): VlessServer {
     updated_at: str(r.updatedAt),
     configs_count: num(count.configs),
     sessions_count: num(count.sessions),
+    protocol: str(r.protocol, 'vless'),
+    security: str(r.security, 'none'),
+    ws_path: str(r.wsPath),
+    ws_host: str(r.wsHost),
+    grpc_service_name: str(r.grpcServiceName),
+    reality_public_key: str(r.realityPublicKey),
+    reality_short_id: str(r.realityShortId),
+    tls_insecure: bool(r.tlsInsecure),
+    alpn: str(r.alpn),
+    utls_fingerprint: str(r.utlsFingerprint, 'chrome'),
+    pin_sha256: str(r.pinSha256),
+    server_ports: str(r.serverPorts),
+    plugin: str(r.plugin),
+    plugin_opts: str(r.pluginOpts),
+    subscription_url: str(r.subscriptionUrl),
+    mtu: num(r.mtu, 1420),
+    dns_servers: str(r.dnsServers, '1.1.1.1,8.8.8.8'),
+    routing: str(r.routing, 'bypass-lan'),
+    alter_id: num(r.alterId),
+    obfs: str(r.obfs),
+    obfs_password: str(r.obfsPassword),
+    up_mbps: num(r.upMbps),
+    down_mbps: num(r.downMbps),
   })
 }
 
@@ -222,7 +245,6 @@ function fromPrismaConfig(row: unknown): ServerConfig {
 }
 
 function toPrismaServerBody(s: VlessServer): Record<string, unknown> {
-  // Prisma schema only has these columns; the rest is desktop-only.
   return {
     name: s.name,
     address: s.address,
@@ -235,7 +257,41 @@ function toPrismaServerBody(s: VlessServer): Record<string, unknown> {
     sni: s.sni,
     remarks: '',
     isActive: s.is_active,
+    protocol: s.protocol,
+    security: s.security,
+    wsPath: s.ws_path,
+    wsHost: s.ws_host,
+    grpcServiceName: s.grpc_service_name,
+    realityPublicKey: s.reality_public_key,
+    realityShortId: s.reality_short_id,
+    tlsInsecure: s.tls_insecure,
+    alpn: s.alpn,
+    utlsFingerprint: s.utls_fingerprint,
+    pinSha256: s.pin_sha256,
+    serverPorts: s.server_ports,
+    plugin: s.plugin,
+    pluginOpts: s.plugin_opts,
+    subscriptionUrl: s.subscription_url,
+    mtu: s.mtu,
+    dnsServers: s.dns_servers,
+    routing: s.routing,
+    alterId: s.alter_id,
+    obfs: s.obfs,
+    obfsPassword: s.obfs_password,
+    upMbps: s.up_mbps,
+    downMbps: s.down_mbps,
   }
+}
+
+/**
+ * Parse a fetch Response: on success return parsed JSON (null for empty
+ * bodies like 204); on failure throw the server's `{error}` message when
+ * present so API errors are never silently swallowed.
+ */
+async function fetchJson(r: Response): Promise<unknown> {
+  if (r.ok) return r.json().catch(() => null)
+  const data = (await r.json().catch(() => null)) as Rec | null
+  throw new Error(str(data?.error) || `Request failed (${r.status})`)
 }
 
 // ---------------------------------------------------------------------------
@@ -252,8 +308,7 @@ export async function vpnConnect(serverId: string): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ serverId }),
   })
-  if (!r.ok) throw new Error('Failed to start session')
-  const data = (await r.json()) as Rec
+  const data = asRec(await fetchJson(r))
   const session = asRec(data.session)
   return str(data.id) || str(session.id)
 }
@@ -268,16 +323,18 @@ export async function vpnDisconnect(
     await invoke('vpn_disconnect')
     return
   }
-  await fetch(`/api/sessions/${sessionId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      disconnected: true,
-      durationSec,
-      uploadBytes,
-      downloadBytes,
+  await fetchJson(
+    await fetch(`/api/sessions/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        disconnected: true,
+        durationSec,
+        uploadBytes,
+        downloadBytes,
+      }),
     }),
-  })
+  )
 }
 
 export async function vpnStatus(): Promise<VpnStatus> {
@@ -326,8 +383,7 @@ export async function createServer(server: VlessServer): Promise<VlessServer> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(toPrismaServerBody(server)),
   })
-  if (!r.ok) throw new Error('Failed to create server')
-  return fromPrismaServer(await r.json())
+  return fromPrismaServer(await fetchJson(r))
 }
 
 export async function updateServer(server: VlessServer): Promise<VlessServer> {
@@ -339,8 +395,7 @@ export async function updateServer(server: VlessServer): Promise<VlessServer> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(toPrismaServerBody(server)),
   })
-  if (!r.ok) throw new Error('Failed to update server')
-  const data = await r.json().catch(() => null)
+  const data = await fetchJson(r)
   return data ? fromPrismaServer(data) : server
 }
 
@@ -349,8 +404,7 @@ export async function deleteServer(id: string): Promise<void> {
     await invoke('delete_server', { id })
     return
   }
-  const r = await fetch(`/api/servers/${id}`, { method: 'DELETE' })
-  if (!r.ok) throw new Error('Failed to delete server')
+  await fetchJson(await fetch(`/api/servers/${id}`, { method: 'DELETE' }))
 }
 
 export async function activateServer(id: string): Promise<void> {
@@ -358,8 +412,7 @@ export async function activateServer(id: string): Promise<void> {
     await invoke('activate_server', { id })
     return
   }
-  const r = await fetch(`/api/servers/${id}/activate`, { method: 'POST' })
-  if (!r.ok) throw new Error('Failed to activate server')
+  await fetchJson(await fetch(`/api/servers/${id}/activate`, { method: 'POST' }))
 }
 
 export async function getActiveServer(): Promise<VlessServer | null> {
@@ -381,8 +434,9 @@ export async function importVlessKey(uri: string): Promise<VlessServer> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ key: uri }),
   })
-  if (!r.ok) throw new Error('Failed to import VLESS key')
-  return fromPrismaServer(await r.json())
+  const data = asRec(await fetchJson(r))
+  // The import route wraps the record: { server, parsed }.
+  return fromPrismaServer(data.server ?? data)
 }
 
 /** TCP-connect latency in milliseconds. Throws on failure. */
@@ -390,9 +444,7 @@ export async function pingServer(id: string): Promise<number> {
   if (isTauri) {
     return invoke<number>('ping_server', { id })
   }
-  const r = await fetch(`/api/servers/${id}/ping`, { method: 'POST' })
-  if (!r.ok) throw new Error('Ping failed')
-  const d = (await r.json()) as Rec
+  const d = asRec(await fetchJson(await fetch(`/api/servers/${id}/ping`, { method: 'POST' })))
   const latency = num(d.latencyMs, NaN)
   if (!Number.isFinite(latency)) throw new Error('Ping failed')
   return latency
@@ -406,9 +458,9 @@ export async function listServerConfigs(serverId: string): Promise<ServerConfig[
   if (isTauri) {
     return invoke<ServerConfig[]>('list_server_configs', { serverId })
   }
-  const r = await fetch(`/api/servers/${serverId}/configs`)
-  if (!r.ok) return []
-  const rows = (await r.json()) as unknown[]
+  const rows = (await fetchJson(
+    await fetch(`/api/servers/${serverId}/configs`),
+  )) as unknown[]
   return Array.isArray(rows) ? rows.map(fromPrismaConfig) : []
 }
 
@@ -433,8 +485,8 @@ export async function saveServerConfig(config: ServerConfig): Promise<ServerConf
       splitTunnel: config.split_tunnel,
     }),
   })
-  if (!r.ok) throw new Error('Failed to save config')
-  return fromPrismaConfig(await r.json().catch(() => config))
+  const data = await fetchJson(r)
+  return data ? fromPrismaConfig(data) : config
 }
 
 export async function deleteServerConfig(id: string, serverId?: string): Promise<void> {
@@ -442,8 +494,9 @@ export async function deleteServerConfig(id: string, serverId?: string): Promise
     await invoke('delete_server_config', { id })
     return
   }
-  const r = await fetch(`/api/servers/${serverId}/configs/${id}`, { method: 'DELETE' })
-  if (!r.ok && r.status !== 204) throw new Error('Failed to delete config')
+  await fetchJson(
+    await fetch(`/api/servers/${serverId}/configs/${id}`, { method: 'DELETE' }),
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -455,6 +508,7 @@ export interface SubscriptionResult {
   failed: number
   servers: VlessServer[]
   errors: string[]
+  warnings: string[]
 }
 
 export async function importSubscription(url: string): Promise<SubscriptionResult> {
@@ -469,7 +523,10 @@ export async function importSubscription(url: string): Promise<SubscriptionResul
 
   let content = text
   try {
-    const decoded = atob(text.replace(/\s/g, ''))
+    // Accept URL-safe alphabet and missing padding (common in panels).
+    const normalized = text.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/')
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4)
+    const decoded = atob(padded)
     if (decoded.includes('vless://')) content = decoded
   } catch {
     // not base64 — use raw text
@@ -507,16 +564,18 @@ export async function importSubscription(url: string): Promise<SubscriptionResul
           alpn: u.searchParams.get('alpn') || '',
           utls_fingerprint: u.searchParams.get('fp') || 'chrome',
         })
-        await createServer(server)
-        servers.push(server)
+        servers.push(await createServer(server))
       } catch (e) {
         failed++
         errors.push(`Failed to parse: ${e}`)
       }
+    } else if (trimmed.includes('://')) {
+      failed++
+      errors.push(`Unsupported link: ${trimmed.split('://')[0]}`)
     }
   }
 
-  return { imported: servers.length, failed, servers, errors }
+  return { imported: servers.length, failed, servers, errors, warnings: [] }
 }
 
 // ---------------------------------------------------------------------------
@@ -527,9 +586,7 @@ export async function listSessions(range?: string): Promise<Session[]> {
   if (isTauri) {
     return invoke<Session[]>('list_sessions', { range: range ?? 'all' })
   }
-  const r = await fetch(`/api/sessions?range=${range ?? 'all'}`)
-  if (!r.ok) throw new Error('Failed to list sessions')
-  const data = (await r.json()) as unknown
+  const data = await fetchJson(await fetch(`/api/sessions?range=${range ?? 'all'}`))
   const rows = Array.isArray(data) ? data : ((asRec(data).sessions as unknown[]) ?? [])
   return rows.map(fromPrismaSession)
 }
@@ -538,9 +595,7 @@ export async function getSessionStats(range?: string): Promise<SessionStats> {
   if (isTauri) {
     return invoke<SessionStats>('get_session_stats', { range: range ?? 'all' })
   }
-  const r = await fetch(`/api/sessions?range=${range ?? 'all'}`)
-  if (!r.ok) throw new Error('Failed to get stats')
-  const data = asRec(await r.json())
+  const data = asRec(await fetchJson(await fetch(`/api/sessions?range=${range ?? 'all'}`)))
   const s = asRec(data.stats)
   return {
     total_upload: num(s.total_upload, num(s.totalUpload)),

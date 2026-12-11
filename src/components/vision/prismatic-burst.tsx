@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Renderer, Program, Mesh, Camera, Geometry } from 'ogl'
 
 export type PrismaticBurstAnimationType = 'rotate3d' | 'rotate' | 'pulse'
@@ -163,8 +163,6 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
     intensity = 1.0,
     speed = 0.3,
     distort = 0,
-    paused = false,
-    hoverDampness = 0.25,
     rayCount = 0,
     mixBlendMode = 'lighten',
     colors,
@@ -177,6 +175,10 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
   } = props
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  // Bump on cleanup so the next mount renders a FRESH <canvas> element:
+  // cleanup loses the WebGL context, and a lost context can never be
+  // recovered on the same element (React StrictMode remounts in dev).
+  const [mountId, setMountId] = useState(0)
   // keep latest props without re-initializing the ogl context
   const propsRef = useRef<PrismaticBurstProps>(props)
   useEffect(() => {
@@ -295,6 +297,15 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
       program.uniforms.uDistort.value = p.distort ?? 0
       program.uniforms.uAnimType.value = animTypeToUniform(p.animationType)
       program.uniforms.uRayCount.value = p.rayCount ?? 0
+      program.uniforms.uColor0.value = hexToVec3(
+        p.color0 ?? p.colors?.[0] ?? DEFAULT_COLOR0,
+      )
+      program.uniforms.uColor1.value = hexToVec3(
+        p.color1 ?? p.colors?.[1] ?? DEFAULT_COLOR1,
+      )
+      program.uniforms.uColor2.value = hexToVec3(
+        p.color2 ?? p.colors?.[2] ?? DEFAULT_COLOR2,
+      )
 
       const damp = p.hoverDampness ?? 0.25
       curHover += (targetHover - curHover) * damp
@@ -312,19 +323,22 @@ export default function PrismaticBurst(props: PrismaticBurstProps) {
       ro.disconnect()
       canvas.removeEventListener('pointermove', onMove)
       canvas.removeEventListener('pointerleave', onLeave)
-      // dispose ogl resources to avoid GPU leaks on unmount / hot reload
+      // Dispose ogl resources to avoid GPU leaks on unmount / hot reload,
+      // then lose the context and force a fresh canvas element for the
+      // next mount (see mountId above).
       geometry?.remove()
       program?.remove()
-      // ogl Renderer has no public destroy(); explicitly lose the WebGL
-      // context so the GPU frees its backing resources immediately.
       const loseExt = gl.getExtension('WEBGL_lose_context')
       loseExt?.loseContext?.()
+      setMountId((m) => m + 1)
     }
     // init once; prop updates flow via propsRef
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   return (
     <canvas
+      key={mountId}
       ref={canvasRef}
       className={className}
       style={{

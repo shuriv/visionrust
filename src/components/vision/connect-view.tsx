@@ -93,51 +93,6 @@ export function ConnectView() {
   // expose per-session byte counts (Clash API integration is planned).
   // They are displayed as-is rather than fabricated.
 
-  // connecting → connected. Calls the Tauri bridge (real sing-box in desktop,
-  // HTTP API session in browser). In Tauri, vpnConnect spawns sing-box; we
-  // transition to connected once it returns without error.
-  useEffect(() => {
-    if (connState !== 'connecting') return
-    let cancelled = false
-    const t = setTimeout(async () => {
-      if (cancelled) return
-      if (activeServerId) {
-        try {
-          const sid = await vpnConnect(activeServerId)
-          if (cancelled) return
-          sessionIdRef.current = sid || null
-          if (isTauri) {
-            // sing-box can die right after spawn (e.g. TUN permission);
-            // verify the backend still considers itself connected before
-            // showing the connected state. The app-level status listener
-            // is the second line of defence.
-            const st = await vpnStatus().catch(() => null)
-            if (cancelled) return
-            if (st && !st.connected) {
-              setConnState('disconnected')
-              toast.error('Connection failed — sing-box exited immediately. See Statistics → Logs.')
-              return
-            }
-          }
-        } catch (e) {
-          console.error('[connect-view] vpn connect failed', e)
-          if (cancelled) return
-          setConnState('disconnected')
-          toast.error(e instanceof Error ? e.message : 'Failed to connect')
-          return
-        }
-      }
-      if (cancelled) return
-      setConnectedAt(Date.now())
-      setConnState('connected')
-      setShowSuccessCheck(true)
-    }, 600)
-    return () => {
-      cancelled = true
-      clearTimeout(t)
-    }
-  }, [connState, activeServerId, setConnectedAt, setConnState])
-
   // Hide the success-check animation ~1.2s after it appears, swapping to a
   // static check icon.
   useEffect(() => {
@@ -146,13 +101,56 @@ export function ConnectView() {
     return () => clearTimeout(t)
   }, [showSuccessCheck])
 
-  // disconnecting → disconnected. Calls the Tauri bridge (kills sing-box in
-  // desktop, patches the HTTP API session in browser).
-  useEffect(() => {
-    if (connState !== 'disconnecting') return
-    let cancelled = false
-    const t = setTimeout(async () => {
-      if (cancelled) return
+  // --- handlers -----------------------------------------------------------
+
+  /**
+   * Connect/disconnect orchestration lives directly in the click handler —
+   * NOT in timer effects. Sector switches unmount this view; delayed
+   * effects would be cancelled mid-flight (bridge never called, state
+   * stuck in connecting/disconnecting, duplicate sessions on remount).
+   * The handler runs to completion regardless of mounting, and the
+   * app-level vpn-status-changed listener (page.tsx) remains the
+   * authority for unexpected sing-box exits.
+   */
+  async function handleConnectClick() {
+    if (connState === 'disconnected') {
+      const targetId = activeServerId
+      if (!targetId) {
+        toast.error(t('connect.selectServerFirst'))
+        setSector('servers')
+        return
+      }
+      setConnState('connecting')
+      try {
+        const sid = await vpnConnect(targetId)
+        sessionIdRef.current = sid || null
+        // Guard against the selection changing while connecting.
+        if (useVisionStore.getState().activeServerId !== targetId) {
+          throw new Error('Active server changed during connect')
+        }
+        if (isTauri) {
+          // sing-box can die right after spawn (e.g. TUN permission);
+          // verify the backend still considers itself connected.
+          const st = await vpnStatus().catch(() => null)
+          if (st && !st.connected) {
+            throw new Error(
+              'Connection failed — sing-box exited immediately. See Statistics → Logs.',
+            )
+          }
+        }
+        setConnectedAt(Date.now())
+        setConnState('connected')
+        setShowSuccessCheck(true)
+      } catch (e) {
+        console.error('[connect-view] vpn connect failed', e)
+        sessionIdRef.current = null
+        setConnState('disconnected')
+        toast.error(e instanceof Error ? e.message : 'Failed to connect')
+      }
+      return
+    }
+    if (connState === 'connected') {
+      setConnState('disconnecting')
       const sid = sessionIdRef.current
       const dur = connectedAt ? Math.floor((Date.now() - connectedAt) / 1000) : 0
       try {
@@ -163,40 +161,9 @@ export function ConnectView() {
       // The session row just closed — refresh Statistics immediately.
       qc.invalidateQueries({ queryKey: ['sessions'] })
       sessionIdRef.current = null
-      if (cancelled) return
       setConnectedAt(null)
       resetLive()
       setConnState('disconnected')
-    }, 400)
-    return () => {
-      cancelled = true
-      clearTimeout(t)
-    }
-  }, [
-    connState,
-    connectedAt,
-    liveUpload,
-    liveDownload,
-    setConnectedAt,
-    resetLive,
-    setConnState,
-    qc,
-  ])
-
-  // --- handlers -----------------------------------------------------------
-
-  function handleConnectClick() {
-    if (connState === 'disconnected') {
-      if (!activeServerId) {
-        toast.error(t('connect.selectServerFirst'))
-        setSector('servers')
-        return
-      }
-      setConnState('connecting')
-      return
-    }
-    if (connState === 'connected') {
-      setConnState('disconnecting')
     }
     // connecting / disconnecting: ignore (button is disabled anyway).
   }

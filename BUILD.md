@@ -539,8 +539,8 @@ Vision uses Tauri v2 Mobile with a native Kotlin `VisionVpnService` (`VpnService
 
 ### Steps
 ```bash
-# 1. Initialize Tauri Android scaffold and apply Vision's VpnService overlay
-bunx tauri android init --ci
+# 1. Initialize Tauri Android scaffold and apply Vision's VpnService overlay (minSdk 29 / Android 10+, ProGuard keep rules)
+bunx tauri android init --ci --skip-targets-install
 node scripts/setup-android.mjs
 
 # 2. Download hev-socks5-tunnel.aar (2.21.0) into:

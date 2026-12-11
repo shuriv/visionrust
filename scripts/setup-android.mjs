@@ -24,9 +24,12 @@ for (const file of ['VisionVpnPlugin.kt', 'VisionVpnService.kt']) {
   console.log(`[setup-android] Copied ${file}`)
 }
 
-// 2. Patch app/build.gradle.kts to depend on libs/hev-socks5-tunnel.aar and extract jniLibs
+// 2. Patch app/build.gradle.kts: minSdk >= 29 (required by hev-socks5-tunnel.aar),
+//    depend on libs/hev-socks5-tunnel.aar, and extract jniLibs cleanly via Gradle packaging.
 const gradlePath = join(appDir, 'build.gradle.kts')
 let gradle = readFileSync(gradlePath, 'utf8')
+
+gradle = gradle.replace(/minSdk\s*=\s*(\d+)/, (_, v) => `minSdk = ${Math.max(Number(v), 29)}`)
 
 if (!gradle.includes('hev-socks5-tunnel.aar')) {
   gradle = gradle.replace(
@@ -55,9 +58,25 @@ if (!gradle.includes('useLegacyPackaging')) {
 }
 
 writeFileSync(gradlePath, gradle, 'utf8')
-console.log('[setup-android] Patched app/build.gradle.kts')
+console.log('[setup-android] Patched app/build.gradle.kts (minSdk >= 29, legacy jniLibs packaging)')
 
-// 3. Patch AndroidManifest.xml with VPN permissions, extractNativeLibs, and VisionVpnService
+// 2b. Ensure R8 / ProGuard never strips or renames VisionVpnPlugin or hev.htproxy JNI bindings.
+const proguardPath = join(appDir, 'proguard-rules.pro')
+const existingProguard = existsSync(proguardPath) ? readFileSync(proguardPath, 'utf8') : ''
+if (!existingProguard.includes('hev.htproxy')) {
+  const keepRules = `
+# Vision VPN plugin & hev-socks5-tunnel JNI bindings
+-keep class com.vision.vpn.VisionVpnPlugin { *; }
+-keep class com.vision.vpn.StartVpnArgs { *; }
+-keep class com.vision.vpn.VisionVpnService { *; }
+-keep class hev.htproxy.** { *; }
+`
+  writeFileSync(proguardPath, existingProguard + keepRules, 'utf8')
+  console.log('[setup-android] Updated app/proguard-rules.pro')
+}
+
+// 3. Patch AndroidManifest.xml with VPN permissions and VisionVpnService
+//    (note: jniLibs.useLegacyPackaging = true in Gradle sets extractNativeLibs automatically).
 const manifestPath = join(appDir, 'src', 'main', 'AndroidManifest.xml')
 let manifest = readFileSync(manifestPath, 'utf8')
 
@@ -73,13 +92,6 @@ for (const perm of perms) {
       `    <uses-permission android:name="${perm}" />\n    <application`,
     )
   }
-}
-
-if (!manifest.includes('android:extractNativeLibs')) {
-  manifest = manifest.replace(
-    '<application',
-    '<application\n        android:extractNativeLibs="true"',
-  )
 }
 
 if (!manifest.includes('VisionVpnService')) {

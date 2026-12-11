@@ -446,6 +446,7 @@ pub fn save_app_settings(
     db: tauri::State<'_, DbState>,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    let _ = &app;
     settings.normalize();
     let serialized = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     {
@@ -530,6 +531,7 @@ pub fn update_server(
     db: tauri::State<'_, DbState>,
     mut server: VlessServer,
 ) -> Result<VlessServer, String> {
+    let _ = &app;
     server.normalize();
     server.validate()?;
     {
@@ -604,6 +606,7 @@ pub fn delete_server(
     db: tauri::State<'_, DbState>,
     id: String,
 ) -> Result<(), String> {
+    let _ = &app;
     {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         let n = conn
@@ -1225,6 +1228,7 @@ pub fn import_bulk_uris(
     db: tauri::State<'_, DbState>,
     text: String,
 ) -> Result<SubscriptionResult, String> {
+    let _ = &app;
     let content = decode_subscription_payload(&text);
     let (parsed, mut failed, mut errors) = parse_payload_servers(&content);
 
@@ -1384,6 +1388,7 @@ pub fn delete_subscription(
     url: String,
     delete_servers: bool,
 ) -> Result<(), String> {
+    let _ = &app;
     {
         let mut conn = db.0.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;

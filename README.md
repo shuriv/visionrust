@@ -30,7 +30,7 @@
 | <img src="docs/icons/windows.svg" alt="Windows" width="18" align="absmiddle">&nbsp; **Windows (x64)** | `*_x64-setup.exe` (NSIS) · `*_x64_en-US.msi` | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
 | <img src="docs/icons/apple.svg" alt="macOS" width="18" align="absmiddle">&nbsp; **macOS (Apple Silicon & Intel)** | `*_aarch64.dmg` · `*_x64.dmg` | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
 | <img src="docs/icons/linux.svg" alt="Linux" width="18" align="absmiddle">&nbsp; **Linux (x64)** | `.deb` · `.AppImage` · `.rpm` | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
-| <img src="docs/icons/android.svg" alt="Android" width="18" align="absmiddle">&nbsp; **Android (arm64 / armv7)** | `Vision-*-android-universal.apk` · `.aab` (Play Store) | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
+| <img src="docs/icons/android.svg" alt="Android" width="18" align="absmiddle">&nbsp; **Android 10+ (arm64 / armv7)** | `Vision-*-android-universal.apk` · `.aab` (Play Store) | Ready on [Releases](https://github.com/shuriv/visionrust/releases/latest) |
 | <img src="docs/icons/ios.svg" alt="iOS" width="18" align="absmiddle">&nbsp; **iOS** | Requires Apple Developer `NEPacketTunnelProvider` entitlement | See [iOS notes](#ios-status) |
 
 > **First launch notes:**

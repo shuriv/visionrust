@@ -11,7 +11,9 @@ pub mod tray;
 pub mod android_vpn;
 
 use std::sync::Mutex;
-use tauri::{Emitter, Manager};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::Emitter;
+use tauri::Manager;
 use tauri_plugin_log::{Builder as LogBuilder, Target, TargetKind};
 use vpn::{LogBuffer, VpnState};
 

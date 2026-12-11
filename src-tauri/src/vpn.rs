@@ -338,6 +338,7 @@ fn check_singbox_version(bin: &Path) -> Result<String, String> {
     Ok(version.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 fn check_config(bin: &Path, config_path: &Path) -> Result<(), String> {
     let cfg = config_path.to_string_lossy().to_string();
     let out = run_capture(bin, &["check", "-c", &cfg])?;
@@ -431,6 +432,7 @@ fn emit_status(app: &AppHandle, status: &VpnStatus) {
     crate::tray::refresh_tray(app);
 }
 
+#[cfg(not(target_os = "android"))]
 fn spawn_reader<R: Read + Send + 'static>(reader: R, app: AppHandle, is_stderr: bool) {
     std::thread::spawn(move || {
         let br = BufReader::new(reader);
@@ -652,6 +654,7 @@ fn spawn_auto_switch_watchdog(
     });
 }
 
+#[cfg(not(target_os = "android"))]
 fn spawn_monitor(app: AppHandle, child: Arc<Mutex<Child>>, generation: u64) {
     std::thread::spawn(move || {
         let status_note = loop {
@@ -669,6 +672,7 @@ fn spawn_monitor(app: AppHandle, child: Arc<Mutex<Child>>, generation: u64) {
     });
 }
 
+#[cfg(not(target_os = "android"))]
 fn cleanup_after_exit(app: &AppHandle, generation: u64, status_note: &str) {
     let Some(state) = app.try_state::<Mutex<VpnState>>() else {
         return;
@@ -802,6 +806,7 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 /// Wait until sing-box's Clash API `/version` responds 200 OK or the child exits early.
+#[cfg(not(target_os = "android"))]
 async fn wait_for_singbox_ready(
     child: &Arc<Mutex<Child>>,
     clash_addr: &str,

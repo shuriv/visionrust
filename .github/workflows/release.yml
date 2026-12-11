@@ -19,7 +19,26 @@ env:
   SING_BOX_VERSION: "1.14.8"
 
 jobs:
+  # Pre-create the GitHub Release (as draft) exactly once. Without this,
+  # all matrix jobs race to create the same release via tauri-action and
+  # the losers fail with "Resource not accessible by integration".
+  create-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create GitHub Release (draft) if missing
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" \
+              --title "Vision $GITHUB_REF_NAME" \
+              --draft \
+              --verify-tag \
+              --notes "Vision — a minimal VLESS VPN client powered by sing-box."
+
   release:
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:

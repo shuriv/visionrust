@@ -39,18 +39,8 @@ const StatisticsView = dynamic(
 
 function SectorShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative min-h-screen w-full">
-      <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-        <div className="absolute inset-0 vision-grid-bg opacity-60" />
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'radial-gradient(circle at 50% 0%, color-mix(in oklch, var(--vision) 10%, transparent) 0%, transparent 60%)',
-          }}
-        />
-      </div>
-      <div className="mx-auto w-full max-w-6xl px-4 pb-36 pt-6 md:px-8 md:pt-10">
+    <div className="relative min-h-dvh w-full bg-background">
+      <div className="mx-auto w-full max-w-4xl px-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-6 sm:pt-8">
         {children}
       </div>
     </div>
@@ -64,7 +54,6 @@ export default function Home() {
   const setSector = useVisionStore((s) => s.setSector)
   const locale = useVisionStore((s) => s.locale)
 
-  // Keep <html lang> and SPA document.title synced with current locale & sector.
   useEffect(() => {
     document.documentElement.lang = locale
     const titles: Record<Sector, string> = {
@@ -77,7 +66,6 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locale, sector])
 
-  // Keyboard shortcuts: 1-4 switch sectors when not typing inside an input/textarea.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -98,7 +86,6 @@ export default function Home() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [setSector])
 
-  // App-wide Tauri backend event subscriptions (status, live traffic, auto-switch, tray changes).
   useEffect(() => {
     if (!isTauri) return
     let cancelled = false
@@ -200,7 +187,7 @@ export default function Home() {
   }, [locale, qc])
 
   return (
-    <main className="relative min-h-screen w-full overflow-x-hidden">
+    <main className="relative min-h-dvh w-full overflow-x-clip bg-background">
       <AnimatePresence mode="wait" initial={false}>
         {sector === 'connect' && (
           <motion.div
@@ -208,8 +195,8 @@ export default function Home() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-            className="relative min-h-screen w-full"
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="relative min-h-dvh w-full"
           >
             <ConnectView />
           </motion.div>
@@ -217,10 +204,10 @@ export default function Home() {
         {sector === 'servers' && (
           <motion.div
             key="servers"
-            initial={{ opacity: 0, y: 6 }}
+            initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           >
             <SectorShell>
               <ServersView />
@@ -230,10 +217,10 @@ export default function Home() {
         {sector === 'settings' && (
           <motion.div
             key="settings"
-            initial={{ opacity: 0, y: 6 }}
+            initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           >
             <SectorShell>
               <SettingsView />
@@ -243,10 +230,10 @@ export default function Home() {
         {sector === 'statistics' && (
           <motion.div
             key="statistics"
-            initial={{ opacity: 0, y: 6 }}
+            initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           >
             <SectorShell>
               <StatisticsView />
@@ -255,9 +242,17 @@ export default function Home() {
         )}
       </AnimatePresence>
 
+      {/* Soft bottom fade behind the dock on scrolling views */}
+      {sector !== 'connect' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-40 h-24 bg-gradient-to-t from-background via-background/80 to-transparent"
+        />
+      )}
+
       <nav
         aria-label="Primary"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center pb-4 md:pb-6"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center pb-[max(0.875rem,env(safe-area-inset-bottom))] md:pb-5"
       >
         <VisionDock />
       </nav>

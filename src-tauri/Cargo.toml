@@ -1,6 +1,6 @@
 [package]
 name = "vision"
-version = "2.0.0"
+version = "2.0.1"
 description = "Vision — Modern multi-protocol VPN client powered by sing-box"
 authors = ["@shur1v"]
 edition = "2021"

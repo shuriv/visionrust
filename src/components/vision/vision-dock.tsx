@@ -1,10 +1,6 @@
 'use client'
 
-// Vision VPN — Dock wrapper.
-// Pulls the 4 sector items from the i18n dict + lucide icons,
-// wires the active sector + setter from the Zustand store, and renders <Dock />.
-// This is what the page imports.
-
+import { useEffect, useState } from 'react'
 import { Power, Server, Settings2, BarChart3 } from 'lucide-react'
 import { Dock, type DockItemData } from './dock'
 import { useT } from '@/lib/i18n-react'
@@ -14,6 +10,15 @@ export function VisionDock() {
   const { t } = useT()
   const sector = useVisionStore((s) => s.sector)
   const setSector = useVisionStore((s) => s.setSector)
+  const [compact, setCompact] = useState(false)
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 639px)')
+    const sync = () => setCompact(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
 
   const items: DockItemData[] = [
     { id: 'connect', icon: <Power size={18} />, label: t('nav.connect') },
@@ -27,9 +32,9 @@ export function VisionDock() {
       items={items}
       activeId={sector}
       onSelect={(id) => setSector(id as Sector)}
-      panelHeight={64}
-      baseItemSize={48}
-      magnification={56}
+      panelHeight={compact ? 58 : 62}
+      baseItemSize={compact ? 44 : 46}
+      magnification={compact ? 10 : 22}
     />
   )
 }

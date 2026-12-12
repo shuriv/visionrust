@@ -101,7 +101,7 @@ pub fn run() {
             app.manage(db);
             app.manage(Mutex::new(VpnState::default()));
             app.manage(LogBuffer::default());
-            log::info!("Vision VPN v2.0.0 backend started.");
+            log::info!("Vision VPN v2.0.1 backend started.");
 
             let settings = storage::load_app_settings(app.handle());
 

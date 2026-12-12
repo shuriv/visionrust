@@ -1,8 +1,8 @@
 'use client'
 
 // Vision VPN — Statistics & Live Logs view.
-// Real-time throughput (Clash API), per-period volume cards, stacked AreaChart,
-// recent sessions list, and filterable/copyable real-time sing-box log viewer.
+// Responsive mobile/desktop layout, cohesive dark & light theme,
+// Clash API real-time speed/bytes, traffic chart, sessions, and live sing-box logs.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -180,21 +180,16 @@ export function StatisticsView() {
   ]
 
   return (
-    <div className="vision-sector-in mx-auto max-w-5xl">
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-display text-4xl leading-none sm:text-5xl">
-            {t('statistics.title')}
-          </h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {t('statistics.subtitle')}
-          </p>
-        </div>
+    <div className="vision-sector-in mx-auto w-full max-w-3xl">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
+          {t('statistics.title')}
+        </h1>
 
         <div
           role="tablist"
           aria-label="Range"
-          className="relative flex gap-1 rounded-2xl border border-border/60 bg-card/30 p-1"
+          className="grid grid-cols-4 gap-1 rounded-xl border border-border bg-card p-1 sm:flex"
         >
           {ranges.map((r) => {
             const active = range === r.key
@@ -206,7 +201,7 @@ export function StatisticsView() {
                 aria-selected={active}
                 onClick={() => setRange(r.key)}
                 className={cn(
-                  'relative rounded-xl px-3 py-1.5 text-xs font-medium transition-colors sm:px-4 sm:text-sm',
+                  'relative rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors sm:px-3 sm:text-xs',
                   active
                     ? 'text-vision'
                     : 'text-muted-foreground hover:text-foreground',
@@ -215,11 +210,11 @@ export function StatisticsView() {
                 {active && (
                   <motion.span
                     layoutId="stats-range-active"
-                    className="absolute inset-0 rounded-xl border border-vision/40 bg-vision/15"
+                    className="absolute inset-0 rounded-lg border border-vision/35 bg-vision/10"
                     transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                   />
                 )}
-                <span className="relative z-10 whitespace-nowrap">{r.label}</span>
+                <span className="relative z-10 block truncate">{r.label}</span>
               </button>
             )
           })}
@@ -227,121 +222,98 @@ export function StatisticsView() {
       </header>
 
       {/* Stat Cards */}
-      <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <StatCard
           label={t('statistics.totalData')}
           value={formatBytes(totalData)}
-          sublabel={t('statistics.dataUsed')}
           icon={HardDrive}
-          delay={0.04}
         />
         <StatCard
           label={t('statistics.download')}
           value={formatBytes(totalDownloadDisplay)}
-          sublabel={isConnected ? formatSpeed(downBps) : t('statistics.download')}
+          sublabel={isConnected ? formatSpeed(downBps) : undefined}
           icon={ArrowDown}
           iconColor="var(--vision)"
-          delay={0.08}
         />
         <StatCard
           label={t('statistics.upload')}
           value={formatBytes(totalUploadDisplay)}
-          sublabel={isConnected ? formatSpeed(upBps) : t('statistics.upload')}
+          sublabel={isConnected ? formatSpeed(upBps) : undefined}
           icon={ArrowUp}
           iconColor="var(--chart-2)"
-          delay={0.12}
         />
         <StatCard
           label={t('statistics.sessions')}
           value={String(stats.count)}
           sublabel={formatDuration(stats.totalDuration + uptimeSec)}
           icon={History}
-          delay={0.16}
         />
       </div>
 
-      {/* Current Session Live Panel */}
-      <motion.div
-        className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.18, duration: 0.35, ease: 'easeOut' }}
-      >
-        <div className="mb-3 flex items-center gap-2">
+      {/* Current Session */}
+      <section className="glass-panel mt-4 rounded-2xl p-4 sm:p-5">
+        <div className="mb-2.5 flex items-center gap-2">
           <Clock className="h-4 w-4 text-vision" />
-          <h2 className="font-display text-lg">{t('statistics.currentSession')}</h2>
+          <h2 className="text-sm font-semibold">{t('statistics.currentSession')}</h2>
         </div>
 
         {isConnected ? (
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-vision opacity-60" />
-                <span
-                  className="relative inline-flex h-2.5 w-2.5 rounded-full"
-                  style={{ background: 'var(--vision)' }}
-                />
-              </span>
-              <span className="text-sm">
-                {t('statistics.connectedAt')}{' '}
-                <span className="font-medium text-foreground">
-                  {activeServerName}
-                </span>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ background: 'var(--vision)' }}
+              />
+              <span className="truncate text-sm font-medium text-foreground">
+                {activeServerName}
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm">
-              <span className="flex items-center gap-1.5 font-mono tabular-nums">
-                <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+              <span className="flex items-center gap-1 font-mono tabular-nums text-muted-foreground">
+                <Clock className="h-3.5 w-3.5" />
                 {formatDuration(uptimeSec)}
               </span>
-              <span className="flex items-center gap-1.5 font-mono tabular-nums">
+              <span className="flex items-center gap-1 font-mono tabular-nums">
                 <ArrowDown className="h-3.5 w-3.5" style={{ color: 'var(--vision)' }} />
-                {formatSpeed(downBps)}{' '}
-                <span className="text-muted-foreground">({formatBytes(liveDownload)})</span>
+                {formatSpeed(downBps)}
               </span>
-              <span className="flex items-center gap-1.5 font-mono tabular-nums">
+              <span className="flex items-center gap-1 font-mono tabular-nums">
                 <ArrowUp className="h-3.5 w-3.5" style={{ color: 'var(--chart-2)' }} />
-                {formatSpeed(upBps)}{' '}
-                <span className="text-muted-foreground">({formatBytes(liveUpload)})</span>
+                {formatSpeed(upBps)}
               </span>
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-2 py-1 text-sm text-muted-foreground">
-            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-muted-foreground/40" />
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="inline-flex h-2 w-2 rounded-full bg-muted-foreground/40" />
             <span>{t('connect.statusDisconnected')}</span>
           </div>
         )}
-      </motion.div>
+      </section>
 
-      {/* Data Usage Chart */}
-      <motion.div
-        className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.22, duration: 0.35, ease: 'easeOut' }}
-      >
-        <div className="mb-4 flex items-center justify-between gap-3">
+      {/* Traffic Chart */}
+      <section className="glass-panel mt-4 rounded-2xl p-4 sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Activity className="h-4 w-4 text-vision" />
-            <h2 className="font-display text-lg">{t('statistics.data')}</h2>
+            <h2 className="text-sm font-semibold">{t('statistics.data')}</h2>
           </div>
-          <div className="flex items-center gap-4 text-xs">
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full" style={{ background: 'var(--vision)' }} />
-              <span className="text-muted-foreground">{t('statistics.download')}</span>
+              <span className="h-2 w-2 rounded-full" style={{ background: 'var(--vision)' }} />
+              {t('statistics.download')}
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full" style={{ background: 'var(--chart-2)' }} />
-              <span className="text-muted-foreground">{t('statistics.upload')}</span>
+              <span className="h-2 w-2 rounded-full" style={{ background: 'var(--chart-2)' }} />
+              {t('statistics.upload')}
             </span>
           </div>
         </div>
 
-        <div className="h-[240px] w-full">
+        <div className="h-[200px] w-full sm:h-[220px]">
           {chartData.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
               {t('statistics.noData')}
             </div>
           ) : (
@@ -352,18 +324,17 @@ export function StatisticsView() {
               >
                 <defs>
                   <linearGradient id="grad-download" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--vision)" stopOpacity={0.55} />
-                    <stop offset="100%" stopColor="var(--vision)" stopOpacity={0.04} />
+                    <stop offset="0%" stopColor="var(--vision)" stopOpacity={0.35} />
+                    <stop offset="100%" stopColor="var(--vision)" stopOpacity={0.02} />
                   </linearGradient>
                   <linearGradient id="grad-upload" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--chart-2)" stopOpacity={0.55} />
-                    <stop offset="100%" stopColor="var(--chart-2)" stopOpacity={0.04} />
+                    <stop offset="0%" stopColor="var(--chart-2)" stopOpacity={0.35} />
+                    <stop offset="100%" stopColor="var(--chart-2)" stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid
                   strokeDasharray="3 3"
                   stroke="var(--border)"
-                  strokeOpacity={0.4}
                   vertical={false}
                 />
                 <XAxis
@@ -379,7 +350,7 @@ export function StatisticsView() {
                   tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
                   tickLine={false}
                   axisLine={false}
-                  width={64}
+                  width={56}
                 />
                 <Tooltip
                   content={<ChartTooltip />}
@@ -407,32 +378,27 @@ export function StatisticsView() {
             </ResponsiveContainer>
           )}
         </div>
-      </motion.div>
+      </section>
 
       {/* Recent Sessions */}
-      <motion.div
-        className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.26, duration: 0.35, ease: 'easeOut' }}
-      >
+      <section className="glass-panel mt-4 rounded-2xl p-4 sm:p-5">
         <div className="mb-2 flex items-center gap-2">
           <Calendar className="h-4 w-4 text-vision" />
-          <h2 className="font-display text-lg">{t('statistics.sessions')}</h2>
+          <h2 className="text-sm font-semibold">{t('statistics.sessions')}</h2>
         </div>
 
         {recentSessions.length === 0 ? (
-          <div className="flex h-24 items-center justify-center text-sm text-muted-foreground">
+          <div className="flex h-20 items-center justify-center text-xs text-muted-foreground">
             {t('statistics.noSessions')}
           </div>
         ) : (
-          <div className="vision-scroll -mx-2 max-h-80 overflow-y-auto px-2">
+          <div>
             {recentSessions.map((s, i) => (
               <div key={s.id}>
                 {i > 0 && <Separator />}
-                <div className="flex items-center justify-between gap-3 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-display text-sm">
+                    <div className="truncate text-sm font-medium">
                       {s.server_name ?? t('statistics.server')}
                     </div>
                     <div className="truncate font-mono text-[11px] text-muted-foreground">
@@ -454,25 +420,23 @@ export function StatisticsView() {
                       <ArrowUp className="h-3 w-3" style={{ color: 'var(--chart-2)' }} />
                       {formatBytes(s.upload_bytes ?? 0)}
                     </span>
-                  </div>
-
-                  <div className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                    {formatDuration(s.duration_sec ?? 0)}
+                    <span className="font-mono tabular-nums text-muted-foreground">
+                      {formatDuration(s.duration_sec ?? 0)}
+                    </span>
                   </div>
                 </div>
               </div>
             ))}
           </div>
         )}
-      </motion.div>
+      </section>
 
       {isError && (
-        <div className="mt-4 text-center text-sm text-destructive">
+        <div className="mt-4 text-center text-xs text-destructive">
           {t('common.error')}
         </div>
       )}
 
-      {/* Real-time sing-box Log Viewer */}
       <LogPanel />
     </div>
   )
@@ -484,40 +448,31 @@ function StatCard({
   sublabel,
   icon: Icon,
   iconColor,
-  delay,
 }: {
   label: string
   value: string | number
   sublabel?: string
   icon: LucideIcon
   iconColor?: string
-  delay?: number
 }) {
   return (
-    <motion.div
-      className="glass-panel rounded-2xl p-4 sm:p-5"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: delay ?? 0, duration: 0.35, ease: 'easeOut' }}
-    >
-      <div className="flex items-start justify-between">
-        <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
-          {label}
-        </span>
+    <div className="glass-panel rounded-2xl p-3.5 sm:p-4">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs text-muted-foreground">{label}</span>
         <Icon
-          className="h-4 w-4"
+          className="h-4 w-4 shrink-0"
           style={{ color: iconColor ?? 'var(--muted-foreground)' }}
         />
       </div>
-      <div className="mt-2 text-2xl font-semibold leading-none tabular-nums sm:text-3xl">
+      <div className="mt-2 truncate text-xl font-semibold leading-none tabular-nums sm:text-2xl">
         {value}
       </div>
       {sublabel && (
-        <div className="mt-1.5 font-mono text-[11px] tabular-nums text-muted-foreground/75">
+        <div className="mt-1.5 truncate font-mono text-[11px] tabular-nums text-muted-foreground">
           {sublabel}
         </div>
       )}
-    </motion.div>
+    </div>
   )
 }
 
@@ -538,7 +493,7 @@ function ChartTooltip({
 }) {
   if (!active || !payload || payload.length === 0) return null
   return (
-    <div className="glass-strong rounded-lg border border-border/60 px-3 py-2 text-xs shadow-xl">
+    <div className="glass-panel rounded-xl px-3 py-2 text-xs shadow-md">
       {label != null && (
         <div className="mb-1 text-muted-foreground">
           {formatShortDate(String(label))}
@@ -634,24 +589,20 @@ function LogPanel() {
   }
 
   return (
-    <motion.div
-      className="mt-5 glass-panel rounded-2xl p-5 sm:p-6"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.3, duration: 0.35, ease: 'easeOut' }}
-    >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <section className="glass-panel mt-4 rounded-2xl p-4 sm:p-5">
+      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2">
           <Terminal className="h-4 w-4 text-vision" />
-          <h2 className="font-display text-lg">{t('statistics.logs')}</h2>
+          <h2 className="text-sm font-semibold">{t('statistics.logs')}</h2>
           {logs.length > 0 && (
             <span className="font-mono text-xs tabular-nums text-muted-foreground">
               ({visibleLogs.length})
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-40 sm:w-52">
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative min-w-0 flex-1 sm:w-44 sm:flex-initial">
             <Search
               size={12}
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
@@ -667,19 +618,19 @@ function LogPanel() {
             type="button"
             onClick={() => setAutoScroll((v) => !v)}
             className={cn(
-              'rounded-md px-2 py-1 text-xs transition-colors',
+              'rounded-lg px-2 py-1 text-xs transition-colors',
               autoScroll
-                ? 'bg-vision/15 text-vision'
-                : 'bg-muted text-muted-foreground hover:bg-muted/80',
+                ? 'bg-vision/12 text-vision'
+                : 'bg-secondary text-muted-foreground hover:text-foreground',
             )}
           >
-            {t('statistics.autoScroll')}: {autoScroll ? 'ON' : 'OFF'}
+            {autoScroll ? 'Auto' : 'Manual'}
           </button>
           {visibleLogs.length > 0 && (
             <button
               type="button"
               onClick={handleCopy}
-              className="flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground"
+              className="flex items-center gap-1 rounded-lg bg-secondary px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
               <Copy size={11} />
               {t('statistics.copyLogs')}
@@ -689,7 +640,7 @@ function LogPanel() {
             <button
               type="button"
               onClick={handleClear}
-              className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground"
+              className="rounded-lg bg-secondary px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
               {t('statistics.clearLogs')}
             </button>
@@ -699,10 +650,10 @@ function LogPanel() {
 
       <div
         ref={scrollRef}
-        className="vision-scroll h-64 overflow-y-auto rounded-xl border border-border/40 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200"
+        className="vision-scroll h-56 overflow-y-auto rounded-xl border border-border bg-secondary/50 p-3 font-mono text-xs leading-relaxed text-foreground dark:bg-zinc-950 dark:text-zinc-200"
       >
         {visibleLogs.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-zinc-500">
+          <div className="flex h-full items-center justify-center text-center text-muted-foreground">
             {t('statistics.noLogs')}
           </div>
         ) : (
@@ -712,12 +663,12 @@ function LogPanel() {
               className={cn(
                 'whitespace-pre-wrap break-all',
                 line.includes('error') || line.includes('ERROR') || line.includes('failed') || line.includes('FATAL')
-                  ? 'text-red-400'
+                  ? 'text-red-600 dark:text-red-400'
                   : line.includes('warn') || line.includes('WARN')
-                    ? 'text-amber-400'
+                    ? 'text-amber-600 dark:text-amber-400'
                     : line.includes('Tunnel UP') || line.includes('Auto-switch') || line.includes('OK')
-                      ? 'text-emerald-400'
-                      : 'text-zinc-300',
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-foreground/80 dark:text-zinc-300',
               )}
             >
               {line}
@@ -725,6 +676,6 @@ function LogPanel() {
           ))
         )}
       </div>
-    </motion.div>
+    </section>
   )
 }

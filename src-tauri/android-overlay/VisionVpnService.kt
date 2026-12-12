@@ -74,7 +74,7 @@ class VisionVpnService : VpnService() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Vision VPN")
             .setContentText("Connected — $serverName")
-            .setSmallIcon(applicationInfo.icon)
+            .setSmallIcon(R.drawable.ic_vpn_notification)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(pendingIntent)

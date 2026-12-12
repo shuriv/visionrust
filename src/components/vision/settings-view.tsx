@@ -1,10 +1,7 @@
 'use client'
 
-// Vision VPN — Settings view.
-// General (language, theme), Connection & Core (System Proxy / TUN, routing,
-// DNS presets, Ad-Block, IPv6, Kill Switch, custom split rules),
-// System Tray & Auto-Switch (minimize to tray, autostart, auto-connect,
-// fastest-server watchdog), Advanced & Backup, and About.
+// Vision VPN — Settings view organized into 4 focused sub-tabs:
+// General · Network · Rules & Auto · System
 
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTheme } from 'next-themes'
@@ -15,17 +12,15 @@ import {
   Sun,
   Moon,
   Monitor,
-  Languages,
+  SlidersHorizontal,
   Shield,
-  Sparkles,
+  Route,
   Wrench,
   Trash2,
   Download,
   Upload,
-  Info,
   RefreshCw,
   Save,
-  Route,
 } from 'lucide-react'
 
 import { useT } from '@/lib/i18n-react'
@@ -59,25 +54,15 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 
-const APP_VERSION = '2.0.0'
+const APP_VERSION = '2.0.1'
+
+type SettingsTab = 'general' | 'network' | 'rules' | 'system'
 
 const DNS_PRESETS = [
-  {
-    key: 'settings.dnsPresetCloudflare',
-    value: 'https://1.1.1.1/dns-query,1.1.1.1',
-  },
-  {
-    key: 'settings.dnsPresetGoogle',
-    value: 'https://8.8.8.8/dns-query,8.8.8.8',
-  },
-  {
-    key: 'settings.dnsPresetAdguard',
-    value: 'https://dns.adguard-dns.com/dns-query,94.140.14.14',
-  },
-  {
-    key: 'settings.dnsPresetQuad9',
-    value: 'https://9.9.9.9/dns-query,9.9.9.9',
-  },
+  { key: 'settings.dnsPresetCloudflare', value: 'https://1.1.1.1/dns-query,1.1.1.1' },
+  { key: 'settings.dnsPresetGoogle', value: 'https://8.8.8.8/dns-query,8.8.8.8' },
+  { key: 'settings.dnsPresetAdguard', value: 'https://dns.adguard-dns.com/dns-query,94.140.14.14' },
+  { key: 'settings.dnsPresetQuad9', value: 'https://9.9.9.9/dns-query,9.9.9.9' },
 ] as const
 
 interface ImportedServer {
@@ -140,7 +125,7 @@ export function SettingsView() {
     enabled: isTauri,
   })
 
-  // Draft for free-form text/number fields so typing doesn't spam IPC on every keystroke.
+  const [tab, setTab] = useState<SettingsTab>('general')
   const [draft, setDraft] = useState<AppSettings>(savedSettings)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -148,6 +133,14 @@ export function SettingsView() {
   const [exporting, setExporting] = useState(false)
   const [importing, setImporting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const dnsId = useId()
+  const portId = useId()
+  const mtuId = useId()
+  const bypassId = useId()
+  const proxyId = useId()
+  const intervalId = useId()
+  const thresholdId = useId()
 
   useEffect(() => {
     setDraft(savedSettings)
@@ -315,505 +308,569 @@ export function SettingsView() {
     }
   }
 
-  const isDesktop = !sysInfo || (sysInfo.platform !== 'android' && sysInfo.platform !== 'ios')
+  const isDesktop =
+    !sysInfo || (sysInfo.platform !== 'android' && sysInfo.platform !== 'ios')
+
+  const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'general', label: t('settings.tabGeneral'), icon: <SlidersHorizontal size={14} /> },
+    { id: 'network', label: t('settings.tabNetwork'), icon: <Shield size={14} /> },
+    { id: 'rules', label: t('settings.tabRules'), icon: <Route size={14} /> },
+    { id: 'system', label: t('settings.tabSystem'), icon: <Wrench size={14} /> },
+  ]
 
   return (
     <div className="vision-sector-in mx-auto w-full max-w-2xl">
-      <header className="mb-6">
-        <h1 className="font-display text-4xl tracking-tight sm:text-5xl">
+      <header className="mb-4">
+        <h1 className="text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
           {t('settings.title')}
         </h1>
-        <p className="mt-2 text-sm text-foreground/55">{t('settings.subtitle')}</p>
       </header>
 
-      <div className="space-y-5">
-        {/* General */}
-        <Section icon={<Languages size={14} />} label={t('settings.general')}>
-          <Row label={t('settings.language')}>
-            <LanguagePicker locale={locale} onChange={(l) => setLocale(l)} />
-          </Row>
-          <Separator />
-          <Row label={t('settings.theme')}>
-            <ThemePicker
-              theme={theme}
-              onChange={(next) => {
-                setStoreTheme(next)
-                setNextTheme(next)
-              }}
-            />
-          </Row>
-        </Section>
-
-        {/* Connection & Core */}
-        <Section icon={<Shield size={14} />} label={t('settings.connection')}>
-          {isDesktop && (
-            <>
-              <div className="py-3">
-                <div className="mb-2 text-sm font-medium">
-                  {t('settings.connectionMode')}
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {(
-                    [
-                      {
-                        value: 'proxy',
-                        title: t('settings.modeProxy'),
-                        desc: t('settings.modeProxyDesc'),
-                      },
-                      {
-                        value: 'tun',
-                        title: t('settings.modeTun'),
-                        desc: t('settings.modeTunDesc'),
-                      },
-                    ] as const
-                  ).map((opt) => {
-                    const active = draft.connection_mode === opt.value
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() =>
-                          toggleInstant('connection_mode', opt.value, true)
-                        }
-                        className={cn(
-                          'rounded-xl border p-3 text-left transition-[border-color,background-color,transform] active:scale-[0.98]',
-                          active
-                            ? 'border-vision/50 bg-vision/10'
-                            : 'border-border bg-foreground/[0.02] hover:border-foreground/25',
-                        )}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold">{opt.title}</span>
-                          <span
-                            className={cn(
-                              'h-2 w-2 rounded-full',
-                              active ? 'bg-vision' : 'bg-foreground/20',
-                            )}
-                          />
-                        </div>
-                        <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
-                          {opt.desc}
-                        </p>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-              <Separator />
-            </>
-          )}
-
-          <Row label={t('settings.routingMode')}>
-            <Select
-              value={draft.routing_mode}
-              onValueChange={(v) =>
-                toggleInstant(
-                  'routing_mode',
-                  v as AppSettings['routing_mode'],
-                  true,
-                )
-              }
-            >
-              <SelectTrigger className="w-48 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="bypass-lan">{t('servers.routingBypassLan')}</SelectItem>
-                <SelectItem value="bypass-ru">{t('servers.routingBypassRu')}</SelectItem>
-                <SelectItem value="bypass-cn">{t('servers.routingBypassCn')}</SelectItem>
-                <SelectItem value="global">{t('servers.routingGlobal')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </Row>
-          <Separator />
-
-          <ToggleRow
-            label={t('settings.adBlock')}
-            description={t('settings.adBlockDesc')}
-            checked={draft.ad_block}
-            onCheckedChange={(v) => toggleInstant('ad_block', v, true)}
-          />
-          <Separator />
-          <ToggleRow
-            label={t('settings.killSwitch')}
-            description={t('settings.killSwitchDesc')}
-            checked={draft.kill_switch}
-            onCheckedChange={(v) => toggleInstant('kill_switch', v, true)}
-          />
-          <Separator />
-          <ToggleRow
-            label={t('settings.ipv6')}
-            description={t('settings.ipv6Desc')}
-            checked={draft.ipv6_enabled}
-            onCheckedChange={(v) => toggleInstant('ipv6_enabled', v, true)}
-          />
-          <Separator />
-
-          {/* DNS + Port + MTU */}
-          <div className="space-y-3 py-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">
-                {t('settings.dnsServers')}
-              </Label>
-              <Input
-                value={draft.dns_servers}
-                onChange={(e) => {
-                  setDraft((d) => ({ ...d, dns_servers: e.target.value }))
-                  setDirty(true)
-                }}
-                className="font-mono text-xs"
-              />
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {DNS_PRESETS.map((p) => (
-                  <button
-                    key={p.key}
-                    type="button"
-                    onClick={() => {
-                      const next = { ...draft, dns_servers: p.value }
-                      setDraft(next)
-                      void persistSettings(next, true)
-                    }}
-                    className={cn(
-                      'rounded-lg border px-2 py-1 text-[10px] transition-colors',
-                      draft.dns_servers === p.value
-                        ? 'border-vision/50 bg-vision/15 text-vision'
-                        : 'border-border text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {t(p.key)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">
-                  {t('settings.mixedPort')}
-                </Label>
-                <Input
-                  type="number"
-                  value={draft.mixed_port}
-                  onChange={(e) => {
-                    setDraft((d) => ({
-                      ...d,
-                      mixed_port: Number(e.target.value) || 2080,
-                    }))
-                    setDirty(true)
-                  }}
-                  className="font-mono text-xs tabular-nums"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">
-                  {t('settings.mtu')}
-                </Label>
-                <Input
-                  type="number"
-                  value={draft.mtu}
-                  onChange={(e) => {
-                    setDraft((d) => ({
-                      ...d,
-                      mtu: Number(e.target.value) || 1420,
-                    }))
-                    setDirty(true)
-                  }}
-                  className="font-mono text-xs tabular-nums"
-                />
-              </div>
-            </div>
-          </div>
-        </Section>
-
-        {/* Custom Split Tunneling */}
-        <Section icon={<Route size={14} />} label={t('settings.splitRules')}>
-          <div className="space-y-3 py-2">
-            <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">
-                {t('settings.customBypass')}
-              </Label>
-              <Textarea
-                rows={2}
-                value={draft.custom_bypass_rules}
-                onChange={(e) => {
-                  setDraft((d) => ({ ...d, custom_bypass_rules: e.target.value }))
-                  setDirty(true)
-                }}
-                placeholder={t('settings.customBypassPlaceholder')}
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">
-                {t('settings.customProxy')}
-              </Label>
-              <Textarea
-                rows={2}
-                value={draft.custom_proxy_rules}
-                onChange={(e) => {
-                  setDraft((d) => ({ ...d, custom_proxy_rules: e.target.value }))
-                  setDirty(true)
-                }}
-                placeholder={t('settings.customProxyPlaceholder')}
-                className="font-mono text-xs"
-              />
-            </div>
-          </div>
-        </Section>
-
-        {/* Tray & Auto-Switch */}
-        <Section icon={<Sparkles size={14} />} label={t('settings.automation')}>
-          {isDesktop && (
-            <>
-              <ToggleRow
-                label={t('settings.minimizeToTray')}
-                description={t('settings.minimizeToTrayDesc')}
-                checked={draft.minimize_to_tray}
-                onCheckedChange={(v) => toggleInstant('minimize_to_tray', v)}
-              />
-              <Separator />
-              <ToggleRow
-                label={t('settings.startMinimized')}
-                checked={draft.start_minimized}
-                onCheckedChange={(v) => toggleInstant('start_minimized', v)}
-              />
-              <Separator />
-              {isTauri && (
-                <>
-                  <ToggleRow
-                    label={t('settings.launchAtStartup')}
-                    checked={autostart}
-                    onCheckedChange={(v) => void handleAutostartChange(v)}
-                  />
-                  <Separator />
-                </>
+      {/* Sub-tabs navigation */}
+      <div
+        role="tablist"
+        aria-label={t('settings.title')}
+        className="vision-hide-scroll mb-5 flex gap-1 overflow-x-auto rounded-2xl border border-border bg-card p-1"
+      >
+        {tabs.map((item) => {
+          const active = tab === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                'relative flex shrink-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-medium transition-colors sm:px-3',
+                active ? 'text-vision' : 'text-muted-foreground hover:text-foreground',
               )}
-            </>
-          )}
-          <ToggleRow
-            label={t('settings.autoConnect')}
-            checked={draft.auto_connect}
-            onCheckedChange={(v) => toggleInstant('auto_connect', v)}
-          />
-          <Separator />
-          <ToggleRow
-            label={t('settings.autoUpdateSubs')}
-            checked={draft.auto_update_subs}
-            onCheckedChange={(v) => toggleInstant('auto_update_subs', v)}
-          />
-          <Separator />
-          <ToggleRow
-            label={t('settings.autoSwitch')}
-            description={t('settings.autoSwitchDesc')}
-            checked={draft.auto_switch}
-            onCheckedChange={(v) => toggleInstant('auto_switch', v, true)}
-          />
-          {draft.auto_switch && (
-            <div className="grid grid-cols-2 gap-3 pb-2 pt-2">
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">
-                  {t('settings.autoSwitchInterval')}
-                </Label>
-                <Input
-                  type="number"
-                  min={15}
-                  value={draft.auto_switch_interval_sec}
-                  onChange={(e) => {
-                    setDraft((d) => ({
-                      ...d,
-                      auto_switch_interval_sec: Number(e.target.value) || 60,
-                    }))
-                    setDirty(true)
-                  }}
-                  className="font-mono text-xs tabular-nums"
+            >
+              {active && (
+                <motion.span
+                  layoutId="settings-subtab-active"
+                  className="absolute inset-0 rounded-xl border border-vision/35 bg-vision/10"
+                  transition={{ type: 'spring', stiffness: 400, damping: 32 }}
                 />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">
-                  {t('settings.autoSwitchThreshold')}
-                </Label>
-                <Input
-                  type="number"
-                  min={50}
-                  value={draft.auto_switch_threshold_ms}
-                  onChange={(e) => {
-                    setDraft((d) => ({
-                      ...d,
-                      auto_switch_threshold_ms: Number(e.target.value) || 450,
-                    }))
-                    setDirty(true)
-                  }}
-                  className="font-mono text-xs tabular-nums"
-                />
-              </div>
-            </div>
-          )}
-        </Section>
-
-        {/* Floating Save bar when text/number fields were modified */}
-        {dirty && (
-          <div className="sticky bottom-24 z-30 flex items-center justify-between rounded-2xl border border-vision/40 bg-card/95 px-4 py-3 shadow-xl">
-            <span className="text-xs text-muted-foreground">
-              {t('settings.reconnectHint')}
-            </span>
-            <Button
-              size="sm"
-              disabled={saving}
-              onClick={() => void persistSettings(draft, true)}
-              className="gap-1.5"
-            >
-              <Save size={14} />
-              {t('common.save')}
-            </Button>
-          </div>
-        )}
-
-        {/* Advanced & Backup */}
-        <Section icon={<Wrench size={14} />} label={t('settings.advanced')}>
-          <Row label={t('settings.logLevel')}>
-            <Select
-              value={draft.log_level}
-              onValueChange={(v) =>
-                toggleInstant('log_level', v as AppSettings['log_level'], true)
-              }
-            >
-              <SelectTrigger className="w-36 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="debug">{t('settings.logLevelDebug')}</SelectItem>
-                <SelectItem value="info">{t('settings.logLevelInfo')}</SelectItem>
-                <SelectItem value="warn">{t('settings.logLevelWarn')}</SelectItem>
-                <SelectItem value="error">{t('settings.logLevelError')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </Row>
-          <Separator />
-          <div className="flex flex-wrap gap-2 py-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleClearCache}
-              className="active:scale-[0.96]"
-            >
-              <Trash2 size={14} />
-              {t('settings.clearCache')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleExport}
-              disabled={exporting}
-              className="active:scale-[0.96]"
-            >
-              <Download size={14} className={exporting ? 'animate-pulse' : ''} />
-              {t('settings.exportConfig')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={importing}
-              className="active:scale-[0.96]"
-            >
-              <Upload size={14} className={importing ? 'animate-pulse' : ''} />
-              {t('settings.importConfig')}
-            </Button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json,.json"
-              className="hidden"
-              onChange={handleFileChange}
-            />
-          </div>
-        </Section>
-
-        {/* About */}
-        <Section icon={<Info size={14} />} label={t('settings.about')}>
-          <div className="flex flex-col items-center gap-2 py-3 text-center">
-            <img
-              src="/logo/vision_logo.svg"
-              alt="Vision"
-              width={56}
-              height={34}
-              className="h-9 w-auto"
-            />
-            <div className="font-display text-2xl tracking-tight">Vision</div>
-            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-foreground/60">
-              <span>
-                {t('settings.version')}{' '}
-                <span className="font-mono tabular-nums">{APP_VERSION}</span>
-              </span>
-              {sysInfo?.singbox_version && (
-                <>
-                  <span>·</span>
-                  <span>
-                    {t('settings.coreVersion')}{' '}
-                    <span className="font-mono tabular-nums">
-                      {sysInfo.singbox_version}
-                    </span>
-                  </span>
-                </>
               )}
-              {sysInfo && isDesktop && sysInfo.platform !== 'browser' && (
-                <>
-                  <span>·</span>
-                  <span
-                    className={cn(
-                      'font-mono',
-                      sysInfo.is_elevated ? 'text-emerald-500' : 'text-amber-500',
-                    )}
-                  >
-                    {sysInfo.is_elevated
-                      ? t('settings.elevated')
-                      : t('settings.standardUser')}
-                  </span>
-                </>
-              )}
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="mt-2 active:scale-[0.96]"
-              onClick={handleCheckUpdates}
-              disabled={checking}
-            >
-              <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
-              {t('settings.checkUpdates')}
-            </Button>
-          </div>
-          <Separator />
-          <div className="flex justify-end py-2">
-            <span className="text-[10px] tracking-wider text-muted-foreground/65">
-              {t('settings.madeBy')}
-            </span>
-          </div>
-        </Section>
+              <span className="relative z-10 hidden shrink-0 sm:inline-flex">{item.icon}</span>
+              <span className="relative z-10">{item.label}</span>
+            </button>
+          )
+        })}
       </div>
+
+      {/* Tab 1: General & Startup */}
+      {tab === 'general' && (
+        <div className="space-y-4">
+          <Section>
+            <Row label={t('settings.language')}>
+              <LanguagePicker locale={locale} onChange={(l) => setLocale(l)} />
+            </Row>
+            <Separator />
+            <Row label={t('settings.theme')}>
+              <ThemePicker
+                theme={theme}
+                onChange={(next) => {
+                  setStoreTheme(next)
+                  setNextTheme(next)
+                }}
+              />
+            </Row>
+          </Section>
+
+          <Section>
+            {isDesktop && (
+              <>
+                <ToggleRow
+                  label={t('settings.minimizeToTray')}
+                  description={t('settings.minimizeToTrayDesc')}
+                  checked={draft.minimize_to_tray}
+                  onCheckedChange={(v) => toggleInstant('minimize_to_tray', v)}
+                />
+                <Separator />
+                <ToggleRow
+                  label={t('settings.startMinimized')}
+                  checked={draft.start_minimized}
+                  onCheckedChange={(v) => toggleInstant('start_minimized', v)}
+                />
+                <Separator />
+                {isTauri && (
+                  <>
+                    <ToggleRow
+                      label={t('settings.launchAtStartup')}
+                      checked={autostart}
+                      onCheckedChange={(v) => void handleAutostartChange(v)}
+                    />
+                    <Separator />
+                  </>
+                )}
+              </>
+            )}
+            <ToggleRow
+              label={t('settings.autoConnect')}
+              checked={draft.auto_connect}
+              onCheckedChange={(v) => toggleInstant('auto_connect', v)}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.autoUpdateSubs')}
+              checked={draft.auto_update_subs}
+              onCheckedChange={(v) => toggleInstant('auto_update_subs', v)}
+            />
+          </Section>
+        </div>
+      )}
+
+      {/* Tab 2: Network & Core */}
+      {tab === 'network' && (
+        <div className="space-y-4">
+          <Section>
+            {isDesktop && (
+              <>
+                <div className="py-3">
+                  <div className="mb-2.5 text-sm font-medium">
+                    {t('settings.connectionMode')}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {(
+                      [
+                        {
+                          value: 'proxy',
+                          title: t('settings.modeProxy'),
+                          desc: t('settings.modeProxyDesc'),
+                        },
+                        {
+                          value: 'tun',
+                          title: t('settings.modeTun'),
+                          desc: t('settings.modeTunDesc'),
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = draft.connection_mode === opt.value
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            toggleInstant('connection_mode', opt.value, true)
+                          }
+                          className={cn(
+                            'rounded-xl border p-3 text-left transition-[border-color,background-color,transform] active:scale-[0.98]',
+                            active
+                              ? 'border-vision/45 bg-vision/10'
+                              : 'border-border bg-secondary/40 hover:border-foreground/20',
+                          )}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold">{opt.title}</span>
+                            <span
+                              className={cn(
+                                'h-2 w-2 rounded-full',
+                                active ? 'bg-vision' : 'bg-foreground/20',
+                              )}
+                            />
+                          </div>
+                          <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
+                            {opt.desc}
+                          </p>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                <Separator />
+              </>
+            )}
+
+            <Row label={t('settings.routingMode')}>
+              <Select
+                value={draft.routing_mode}
+                onValueChange={(v) =>
+                  toggleInstant(
+                    'routing_mode',
+                    v as AppSettings['routing_mode'],
+                    true,
+                  )
+                }
+              >
+                <SelectTrigger className="w-full text-xs sm:w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="bypass-lan">{t('servers.routingBypassLan')}</SelectItem>
+                  <SelectItem value="bypass-ru">{t('servers.routingBypassRu')}</SelectItem>
+                  <SelectItem value="bypass-cn">{t('servers.routingBypassCn')}</SelectItem>
+                  <SelectItem value="global">{t('servers.routingGlobal')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Row>
+            <Separator />
+            <ToggleRow
+              label={t('settings.adBlock')}
+              description={t('settings.adBlockDesc')}
+              checked={draft.ad_block}
+              onCheckedChange={(v) => toggleInstant('ad_block', v, true)}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.killSwitch')}
+              description={t('settings.killSwitchDesc')}
+              checked={draft.kill_switch}
+              onCheckedChange={(v) => toggleInstant('kill_switch', v, true)}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.ipv6')}
+              description={t('settings.ipv6Desc')}
+              checked={draft.ipv6_enabled}
+              onCheckedChange={(v) => toggleInstant('ipv6_enabled', v, true)}
+            />
+          </Section>
+
+          <Section>
+            <div className="space-y-3 py-3">
+              <div className="space-y-1.5">
+                <Label htmlFor={dnsId} className="text-xs text-muted-foreground">
+                  {t('settings.dnsServers')}
+                </Label>
+                <Input
+                  id={dnsId}
+                  value={draft.dns_servers}
+                  onChange={(e) => {
+                    setDraft((d) => ({ ...d, dns_servers: e.target.value }))
+                    setDirty(true)
+                  }}
+                  className="font-mono text-xs"
+                />
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {DNS_PRESETS.map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => {
+                        const next = { ...draft, dns_servers: p.value }
+                        setDraft(next)
+                        void persistSettings(next, true)
+                      }}
+                      className={cn(
+                        'rounded-lg border px-2 py-1 text-[11px] transition-colors',
+                        draft.dns_servers === p.value
+                          ? 'border-vision/45 bg-vision/12 text-vision'
+                          : 'border-border text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {t(p.key)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor={portId} className="text-xs text-muted-foreground">
+                    {t('settings.mixedPort')}
+                  </Label>
+                  <Input
+                    id={portId}
+                    type="number"
+                    value={draft.mixed_port}
+                    onChange={(e) => {
+                      setDraft((d) => ({
+                        ...d,
+                        mixed_port: Number(e.target.value) || 2080,
+                      }))
+                      setDirty(true)
+                    }}
+                    className="font-mono text-xs tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={mtuId} className="text-xs text-muted-foreground">
+                    {t('settings.mtu')}
+                  </Label>
+                  <Input
+                    id={mtuId}
+                    type="number"
+                    value={draft.mtu}
+                    onChange={(e) => {
+                      setDraft((d) => ({
+                        ...d,
+                        mtu: Number(e.target.value) || 1420,
+                      }))
+                      setDirty(true)
+                    }}
+                    className="font-mono text-xs tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+          </Section>
+        </div>
+      )}
+
+      {/* Tab 3: Rules & Auto-Switch */}
+      {tab === 'rules' && (
+        <div className="space-y-4">
+          <Section>
+            <ToggleRow
+              label={t('settings.autoSwitch')}
+              description={t('settings.autoSwitchDesc')}
+              checked={draft.auto_switch}
+              onCheckedChange={(v) => toggleInstant('auto_switch', v, true)}
+            />
+            {draft.auto_switch && (
+              <div className="grid grid-cols-1 gap-3 pb-3 pt-1 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor={intervalId} className="text-xs text-muted-foreground">
+                    {t('settings.autoSwitchInterval')}
+                  </Label>
+                  <Input
+                    id={intervalId}
+                    type="number"
+                    min={15}
+                    value={draft.auto_switch_interval_sec}
+                    onChange={(e) => {
+                      setDraft((d) => ({
+                        ...d,
+                        auto_switch_interval_sec: Number(e.target.value) || 60,
+                      }))
+                      setDirty(true)
+                    }}
+                    className="font-mono text-xs tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={thresholdId} className="text-xs text-muted-foreground">
+                    {t('settings.autoSwitchThreshold')}
+                  </Label>
+                  <Input
+                    id={thresholdId}
+                    type="number"
+                    min={50}
+                    value={draft.auto_switch_threshold_ms}
+                    onChange={(e) => {
+                      setDraft((d) => ({
+                        ...d,
+                        auto_switch_threshold_ms: Number(e.target.value) || 450,
+                      }))
+                      setDirty(true)
+                    }}
+                    className="font-mono text-xs tabular-nums"
+                  />
+                </div>
+              </div>
+            )}
+          </Section>
+
+          <Section title={t('settings.splitRules')}>
+            <div className="space-y-3 py-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={bypassId} className="text-xs text-muted-foreground">
+                  {t('settings.customBypass')}
+                </Label>
+                <Textarea
+                  id={bypassId}
+                  rows={3}
+                  value={draft.custom_bypass_rules}
+                  onChange={(e) => {
+                    setDraft((d) => ({ ...d, custom_bypass_rules: e.target.value }))
+                    setDirty(true)
+                  }}
+                  placeholder={t('settings.customBypassPlaceholder')}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={proxyId} className="text-xs text-muted-foreground">
+                  {t('settings.customProxy')}
+                </Label>
+                <Textarea
+                  id={proxyId}
+                  rows={3}
+                  value={draft.custom_proxy_rules}
+                  onChange={(e) => {
+                    setDraft((d) => ({ ...d, custom_proxy_rules: e.target.value }))
+                    setDirty(true)
+                  }}
+                  placeholder={t('settings.customProxyPlaceholder')}
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+          </Section>
+        </div>
+      )}
+
+      {/* Tab 4: System, Backup & About */}
+      {tab === 'system' && (
+        <div className="space-y-4">
+          <Section>
+            <Row label={t('settings.logLevel')}>
+              <Select
+                value={draft.log_level}
+                onValueChange={(v) =>
+                  toggleInstant('log_level', v as AppSettings['log_level'], true)
+                }
+              >
+                <SelectTrigger className="w-full text-xs sm:w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="debug">{t('settings.logLevelDebug')}</SelectItem>
+                  <SelectItem value="info">{t('settings.logLevelInfo')}</SelectItem>
+                  <SelectItem value="warn">{t('settings.logLevelWarn')}</SelectItem>
+                  <SelectItem value="error">{t('settings.logLevelError')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Row>
+            <Separator />
+            <div className="flex flex-wrap gap-2 py-3">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleExport}
+                disabled={exporting}
+                className="active:scale-[0.96]"
+              >
+                <Download size={14} />
+                {t('settings.exportConfig')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={importing}
+                className="active:scale-[0.96]"
+              >
+                <Upload size={14} />
+                {t('settings.importConfig')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleClearCache}
+                className="active:scale-[0.96]"
+              >
+                <Trash2 size={14} />
+                {t('settings.clearCache')}
+              </Button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+            </div>
+          </Section>
+
+          <Section>
+            <div className="flex flex-col items-center gap-2 py-4 text-center">
+              <img
+                src="/logo/vision_logo.svg"
+                alt="Vision"
+                width={50}
+                height={30}
+                className="h-8 w-auto"
+              />
+              <div className="font-display text-2xl tracking-tight">VISION</div>
+              <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+                <span>
+                  {t('settings.version')}{' '}
+                  <span className="font-mono tabular-nums text-foreground">
+                    {APP_VERSION}
+                  </span>
+                </span>
+                {sysInfo?.singbox_version && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      sing-box{' '}
+                      <span className="font-mono tabular-nums text-foreground">
+                        {sysInfo.singbox_version}
+                      </span>
+                    </span>
+                  </>
+                )}
+                {sysInfo && isDesktop && sysInfo.platform !== 'browser' && (
+                  <>
+                    <span>·</span>
+                    <span
+                      className={cn(
+                        'font-mono',
+                        sysInfo.is_elevated
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400',
+                      )}
+                    >
+                      {sysInfo.is_elevated
+                        ? t('settings.elevated')
+                        : t('settings.standardUser')}
+                    </span>
+                  </>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2 active:scale-[0.96]"
+                onClick={handleCheckUpdates}
+                disabled={checking}
+              >
+                <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
+                {t('settings.checkUpdates')}
+              </Button>
+            </div>
+            <Separator />
+            <div className="flex justify-end py-2">
+              <span className="text-[11px] text-muted-foreground/70">
+                {t('settings.madeBy')}
+              </span>
+            </div>
+          </Section>
+        </div>
+      )}
+
+      {/* Floating Save bar when text/number inputs were modified */}
+      {dirty && (
+        <div className="sticky bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-30 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-vision/40 bg-card px-4 py-3 shadow-lg">
+          <span className="text-xs text-muted-foreground">
+            {t('settings.reconnectHint')}
+          </span>
+          <Button
+            size="sm"
+            disabled={saving}
+            onClick={() => void persistSettings(draft, true)}
+            className="shrink-0 gap-1.5 bg-vision text-vision-foreground hover:bg-vision/90"
+          >
+            <Save size={14} />
+            {t('common.save')}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
 
 function Section({
-  icon,
-  label,
+  title,
   children,
 }: {
-  icon: React.ReactNode
-  label: string
+  title?: string
   children: React.ReactNode
 }) {
   return (
-    <section className="glass-panel rounded-2xl p-5 sm:p-6">
-      <div className="mb-3 flex items-center gap-2 text-muted-foreground">
-        {icon}
-        <h2 className="font-display text-xs uppercase tracking-widest">{label}</h2>
-      </div>
+    <section className="glass-panel rounded-2xl px-4 py-2 sm:px-5 sm:py-2.5">
+      {title && (
+        <h2 className="pb-1 pt-2 text-xs font-medium text-muted-foreground">
+          {title}
+        </h2>
+      )}
       {children}
     </section>
   )
@@ -827,9 +884,9 @@ function Row({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-3">
+    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
       <span className="text-sm font-medium">{label}</span>
-      {children}
+      <div className="flex shrink-0 items-center">{children}</div>
     </div>
   )
 }
@@ -853,7 +910,7 @@ function ToggleRow({
           {label}
         </Label>
         {description && (
-          <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+          <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
             {description}
           </p>
         )}
@@ -878,7 +935,7 @@ function LanguagePicker({
     <div
       role="radiogroup"
       aria-label="Language"
-      className="relative flex gap-1 rounded-xl bg-foreground/5 p-1"
+      className="relative flex gap-1 rounded-xl bg-secondary p-1"
     >
       {options.map((opt) => {
         const active = locale === opt.value
@@ -890,7 +947,7 @@ function LanguagePicker({
             aria-checked={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'relative min-w-[56px] rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors sm:text-sm',
+              'relative min-w-[52px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vision/50',
               active ? 'text-vision' : 'text-muted-foreground hover:text-foreground',
             )}
@@ -898,7 +955,7 @@ function LanguagePicker({
             {active && (
               <motion.span
                 layoutId="lang-active"
-                className="absolute inset-0 rounded-lg border border-vision/40 bg-vision/15"
+                className="absolute inset-0 rounded-lg border border-vision/35 bg-card"
                 transition={{ type: 'spring', stiffness: 400, damping: 32 }}
               />
             )}
@@ -927,7 +984,7 @@ function ThemePicker({
     <div
       role="radiogroup"
       aria-label={t('settings.theme')}
-      className="relative flex gap-1 rounded-xl bg-foreground/5 p-1"
+      className="relative flex w-full gap-1 rounded-xl bg-secondary p-1 sm:w-auto"
     >
       {options.map((opt) => {
         const active = theme === opt.value
@@ -940,7 +997,7 @@ function ThemePicker({
             aria-label={opt.label}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors sm:text-sm',
+              'relative flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors sm:flex-initial',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vision/50',
               active ? 'text-vision' : 'text-muted-foreground hover:text-foreground',
             )}
@@ -948,13 +1005,13 @@ function ThemePicker({
             {active && (
               <motion.span
                 layoutId="theme-active"
-                className="absolute inset-0 rounded-lg border border-vision/40 bg-vision/15"
+                className="absolute inset-0 rounded-lg border border-vision/35 bg-card"
                 transition={{ type: 'spring', stiffness: 400, damping: 32 }}
               />
             )}
             <span className="relative z-10 flex items-center gap-1.5">
               {opt.icon}
-              <span className="hidden sm:inline">{opt.label}</span>
+              <span>{opt.label}</span>
             </span>
           </button>
         )

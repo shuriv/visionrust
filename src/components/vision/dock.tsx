@@ -1,9 +1,8 @@
 'use client'
 
-// Vision VPN — macOS-style magnifying Dock navigation.
-// react-bits Dock adapted to TypeScript and wired to a string-id active/onSelect API.
-// Uses `motion` (motion/react) for distance-based magnification, spring smoothing,
-// shared-layout active indicator, and AnimatePresence tooltip enter/exit.
+// Vision VPN — Responsive Dock navigation.
+// Mouse pointers get smooth macOS-style magnification; touch taps (Android/mobile)
+// briefly highlight and automatically settle back to the calm resting state.
 
 import {
   motion,
@@ -13,7 +12,7 @@ import {
   AnimatePresence,
   type MotionValue,
 } from 'motion/react'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 export interface DockItemData {
   id: string
@@ -23,65 +22,57 @@ export interface DockItemData {
 
 export interface DockProps {
   items: DockItemData[]
-  /** id of the currently active item; gets highlight + sliding dot */
   activeId?: string
-  /** called with the item id when an item is clicked/activated */
   onSelect?: (id: string) => void
-  /** panel min height in px (default 64) */
   panelHeight?: number
-  /** resting item size in px (default 48) */
   baseItemSize?: number
-  /** extra px added at magnification peak (default 64) */
   magnification?: number
 }
 
-// Per-item distance-based sizing, classic macOS dock effect.
 function DockItem({
   mouseX,
   item,
   active,
-  onSelect,
+  hovered,
+  onHoverChange,
+  onActivate,
   baseItemSize,
   magnification,
 }: {
   mouseX: MotionValue<number>
   item: DockItemData
   active: boolean
-  onSelect: (id: string) => void
+  hovered: boolean
+  onHoverChange: (id: string | null) => void
+  onActivate: (id: string, isTouch: boolean, centerX: number) => void
   baseItemSize: number
   magnification: number
 }) {
   const ref = useRef<HTMLButtonElement>(null)
-  const [hovered, setHovered] = useState(false)
+  const lastPointerTypeRef = useRef<string>('mouse')
 
-  // Distance from cursor to this item's center.
-  // getBoundingClientRect().x is viewport-relative, so we read clientX (also viewport-relative).
-  // Infinity => cursor left the panel => clamps to base size.
   const distance = useTransform(mouseX, (val) => {
     const bounds = ref.current?.getBoundingClientRect() ?? { x: 0, width: 0 }
     return val - bounds.x - bounds.width / 2
   })
 
-  // Map distance [-150, 0, 150] -> size [base, base+mag, base].
   const sizeSync = useTransform(
     distance,
-    [-150, 0, 150],
+    [-130, 0, 130],
     [baseItemSize, baseItemSize + magnification, baseItemSize],
   )
-  // Smooth the size with a light spring for that liquid dock feel.
-  const size = useSpring(sizeSync, { mass: 0.1, stiffness: 150, damping: 12 })
+  const size = useSpring(sizeSync, { mass: 0.12, stiffness: 190, damping: 16 })
 
   return (
     <div className="relative flex flex-col items-center">
-      {/* Tooltip pill — fades + lifts in on hover, sits above the icon */}
       <AnimatePresence>
         {hovered && (
           <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.92 }}
+            initial={{ opacity: 0, y: 4, scale: 0.94 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.92 }}
-            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            className="glass-panel pointer-events-none absolute -top-9 z-20 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium text-foreground shadow-lg"
+            exit={{ opacity: 0, y: 4, scale: 0.94 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+            className="glass-panel pointer-events-none absolute -top-9 z-20 whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] font-medium text-foreground shadow-sm"
           >
             {item.label}
           </motion.div>
@@ -93,22 +84,36 @@ function DockItem({
         type="button"
         aria-label={item.label}
         aria-current={active ? 'page' : undefined}
-        onClick={() => onSelect(item.id)}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
+        onPointerDown={(e) => {
+          lastPointerTypeRef.current = e.pointerType
+        }}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') onHoverChange(item.id)
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'mouse') onHoverChange(null)
+        }}
+        onClick={() => {
+          const rect = ref.current?.getBoundingClientRect()
+          const centerX = rect ? rect.x + rect.width / 2 : Infinity
+          const isTouch =
+            lastPointerTypeRef.current !== 'mouse' ||
+            (typeof window !== 'undefined' &&
+              window.matchMedia('(hover: none)').matches)
+          onActivate(item.id, isTouch, centerX)
+        }}
         whileTap={{ scale: 0.96 }}
         style={{ width: size, height: size }}
         className={
           'relative flex shrink-0 items-center justify-center rounded-xl border outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-vision/60 ' +
           (active
-            ? 'border-vision/30 bg-vision/10 text-vision'
-            : 'border-border/40 bg-card/40 text-foreground/70 hover:bg-card/70 hover:text-foreground')
+            ? 'border-vision/35 bg-vision/12 text-vision'
+            : 'border-border/50 bg-secondary/50 text-foreground/70 hover:bg-secondary hover:text-foreground')
         }
       >
         <span className="flex items-center justify-center">{item.icon}</span>
       </motion.button>
 
-      {/* Active dot slot — fixed height so layout never shifts when the dot slides between items */}
       <div className="mt-1.5 flex h-1 w-4 items-center justify-center">
         {active && (
           <motion.span
@@ -127,17 +132,56 @@ export function Dock({
   items,
   activeId,
   onSelect = () => {},
-  panelHeight = 64,
-  baseItemSize = 48,
-  magnification = 64,
+  panelHeight = 60,
+  baseItemSize = 44,
+  magnification = 20,
 }: DockProps) {
   const mouseX = useMotionValue(Infinity)
+  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (settleTimerRef.current) clearTimeout(settleTimerRef.current)
+    }
+  }, [])
+
+  function clearSettleTimer() {
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current)
+      settleTimerRef.current = null
+    }
+  }
+
+  function handleActivate(id: string, isTouch: boolean, centerX: number) {
+    onSelect(id)
+    if (isTouch) {
+      clearSettleTimer()
+      // Show a brief highlight/label on tap, then smoothly return to calm resting state.
+      mouseX.set(centerX)
+      setHoveredId(id)
+      settleTimerRef.current = setTimeout(() => {
+        mouseX.set(Infinity)
+        setHoveredId(null)
+        settleTimerRef.current = null
+      }, 1400)
+    }
+  }
 
   return (
     <motion.div
-      onMouseMove={(e) => mouseX.set(e.clientX)}
-      onMouseLeave={() => mouseX.set(Infinity)}
-      className="glass-strong pointer-events-auto relative flex items-end gap-2 rounded-2xl border px-3 pb-2 pt-3 shadow-lg"
+      onPointerMove={(e) => {
+        if (e.pointerType !== 'mouse') return
+        clearSettleTimer()
+        mouseX.set(e.clientX)
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== 'mouse') return
+        clearSettleTimer()
+        mouseX.set(Infinity)
+        setHoveredId(null)
+      }}
+      className="glass-strong pointer-events-auto relative flex items-end gap-2 rounded-2xl border px-3 pb-2 pt-2.5"
       style={{ minHeight: panelHeight }}
     >
       {items.map((item) => (
@@ -146,7 +190,9 @@ export function Dock({
           mouseX={mouseX}
           item={item}
           active={item.id === activeId}
-          onSelect={onSelect}
+          hovered={hoveredId === item.id}
+          onHoverChange={setHoveredId}
+          onActivate={handleActivate}
           baseItemSize={baseItemSize}
           magnification={magnification}
         />

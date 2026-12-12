@@ -161,6 +161,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             expire_at INTEGER DEFAULT 0,
             update_interval_hours INTEGER DEFAULT 24,
             web_page_url TEXT DEFAULT '',
+            announce TEXT DEFAULT '',
             last_updated TEXT DEFAULT (datetime('now'))
         );
 
@@ -209,6 +210,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             ("updated_at", "TEXT DEFAULT ''"),
         ],
     )?;
+    ensure_columns(conn, "subscriptions", &[("announce", "TEXT DEFAULT ''")])?;
     conn.pragma_update(None, "user_version", 3)
         .map_err(|e| format!("Cannot set schema version: {}", e))?;
 
@@ -1293,6 +1295,7 @@ pub struct SubscriptionInfo {
     pub expire_at: i64, // Unix timestamp (seconds), 0 = unlimited/unknown
     pub update_interval_hours: i64,
     pub web_page_url: String,
+    pub announce: String,
     pub last_updated: String,
     pub server_count: i64,
 }
@@ -1351,7 +1354,7 @@ pub fn list_subscriptions(db: tauri::State<'_, DbState>) -> Result<Vec<Subscript
     let mut stmt = conn
         .prepare(
             "SELECT sub.url, sub.name, sub.upload_bytes, sub.download_bytes, sub.total_bytes, \
-             sub.expire_at, sub.update_interval_hours, sub.web_page_url, sub.last_updated, \
+             sub.expire_at, sub.update_interval_hours, sub.web_page_url, sub.announce, sub.last_updated, \
              (SELECT COUNT(*) FROM servers s WHERE s.subscription_url = sub.url) AS server_count \
              FROM subscriptions sub ORDER BY sub.last_updated DESC",
         )
@@ -1371,6 +1374,7 @@ pub fn list_subscriptions(db: tauri::State<'_, DbState>) -> Result<Vec<Subscript
                     .flatten()
                     .unwrap_or(24),
                 web_page_url: opt_string(row, "web_page_url"),
+                announce: opt_string(row, "announce"),
                 last_updated: opt_string(row, "last_updated"),
                 server_count: row.get::<_, Option<i64>>("server_count").ok().flatten().unwrap_or(0),
             })
@@ -1471,6 +1475,12 @@ pub async fn import_subscription(
         .unwrap_or("")
         .to_string();
 
+    let announce = headers
+        .get("announce")
+        .and_then(|v| v.to_str().ok())
+        .map(parse_profile_title)
+        .unwrap_or_default();
+
     let mut body: Vec<u8> = Vec::new();
     loop {
         let chunk = response
@@ -1553,14 +1563,25 @@ pub async fn import_subscription(
 
         tx.execute(
             "INSERT INTO subscriptions (url, name, upload_bytes, download_bytes, total_bytes, \
-             expire_at, update_interval_hours, web_page_url, last_updated) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now')) \
+             expire_at, update_interval_hours, web_page_url, announce, last_updated) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now')) \
              ON CONFLICT(url) DO UPDATE SET \
              name=excluded.name, upload_bytes=excluded.upload_bytes, \
              download_bytes=excluded.download_bytes, total_bytes=excluded.total_bytes, \
              expire_at=excluded.expire_at, update_interval_hours=excluded.update_interval_hours, \
-             web_page_url=excluded.web_page_url, last_updated=datetime('now')",
-            params![url, sub_name, up_b, down_b, total_b, expire_at, update_interval, web_page_url],
+             web_page_url=excluded.web_page_url, announce=excluded.announce, \
+             last_updated=datetime('now')",
+            params![
+                url,
+                sub_name,
+                up_b,
+                down_b,
+                total_b,
+                expire_at,
+                update_interval,
+                web_page_url,
+                announce
+            ],
         )
         .map_err(|e| e.to_string())?;
 
@@ -1575,6 +1596,7 @@ pub async fn import_subscription(
             expire_at,
             update_interval_hours: update_interval,
             web_page_url,
+            announce,
             last_updated: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             server_count: valid.len() as i64,
         }

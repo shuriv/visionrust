@@ -169,6 +169,7 @@ export interface SubscriptionInfo {
   expire_at: number
   update_interval_hours: number
   web_page_url: string
+  announce?: string
   last_updated: string
   server_count: number
 }

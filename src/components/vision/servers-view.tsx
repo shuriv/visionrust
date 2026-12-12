@@ -26,7 +26,6 @@ import {
   FileJson,
   Search,
   Gauge,
-  Globe,
   Check,
   ArrowUpDown,
   HelpCircle,
@@ -38,6 +37,9 @@ import { formatBytes, formatExpiry, parseDate } from '@/lib/format'
 import {
   listServers as bridgeListServers,
   importBulkUris as bridgeImportBulk,
+  importDeepLink as bridgeImportDeepLink,
+  getAppSettings as bridgeGetAppSettings,
+  DEFAULT_APP_SETTINGS,
   activateServer as bridgeActivateServer,
   deleteServer as bridgeDeleteServer,
   createServer as bridgeCreateServer,
@@ -60,6 +62,7 @@ import {
   type SubscriptionInfo,
 } from '@/lib/tauri-bridge'
 import { cn } from '@/lib/utils'
+import { CountryFlag, extractCountryFromName } from './country-flag'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -330,7 +333,7 @@ export function ServersView() {
   const removePing = useVisionStore((s) => s.removePing)
 
   const [search, setSearch] = useState('')
-  const [sortBy, setSortBy] = useState<SortKey>('default')
+  const [userSort, setUserSort] = useState<SortKey | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [addOpen, setAddOpen] = useState(false)
   const [configureServer, setConfigureServer] = useState<Server | null>(null)
@@ -343,6 +346,13 @@ export function ServersView() {
   const [connectingFastest, setConnectingFastest] = useState(false)
   const [pasting, setPasting] = useState(false)
   const [refreshingSubUrl, setRefreshingSubUrl] = useState<string | null>(null)
+
+  const { data: appSettings = DEFAULT_APP_SETTINGS } = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: bridgeGetAppSettings,
+    staleTime: 60_000,
+  })
+  const sortBy: SortKey = userSort ?? (appSettings.default_sort as SortKey) ?? 'default'
 
   const { data: servers = [], isLoading } = useQuery({
     queryKey: ['servers'],
@@ -390,12 +400,21 @@ export function ServersView() {
   async function runSmartImport(raw: string): Promise<boolean> {
     const trimmed = raw.trim()
     if (!trimmed) return false
+    const lower = trimmed.toLowerCase()
     const isSingleHttpUrl =
       !trimmed.includes('\n') &&
-      (trimmed.startsWith('https://') || trimmed.startsWith('http://'))
+      (lower.startsWith('https://') || lower.startsWith('http://'))
+    const isDeepLink =
+      !trimmed.includes('\n') &&
+      (lower.startsWith('vision://') ||
+        lower.startsWith('happ://') ||
+        lower.startsWith('v2rayng://') ||
+        lower.startsWith('sub://'))
     const res = isSingleHttpUrl
       ? await bridgeImportSubscription(trimmed)
-      : await bridgeImportBulk(trimmed)
+      : isDeepLink
+        ? await bridgeImportDeepLink(trimmed)
+        : await bridgeImportBulk(trimmed)
 
     qc.invalidateQueries({ queryKey: ['servers'] })
     qc.invalidateQueries({ queryKey: ['subscriptions'] })
@@ -757,7 +776,7 @@ export function ServersView() {
               {(['default', 'latency', 'name', 'protocol'] as const).map((k) => (
                 <DropdownMenuItem
                   key={k}
-                  onClick={() => setSortBy(k)}
+                  onClick={() => setUserSort(k)}
                   className="flex items-center justify-between gap-4 text-xs"
                 >
                   <span>{sortLabels[k]}</span>
@@ -1136,10 +1155,12 @@ function ServerRow({
     metaParts.push(server.security.toUpperCase())
   }
 
+  const country = extractCountryFromName(server.name)
+
   return (
     <div
       className={cn(
-        'group flex items-center gap-2.5 rounded-xl border px-2.5 py-2 transition-[background-color,border-color] duration-150',
+        'vision-compact-row group flex items-center gap-2.5 rounded-xl border px-2.5 py-2 transition-[background-color,border-color] duration-150',
         active
           ? 'border-vision/35 bg-vision/[0.08]'
           : 'border-transparent hover:bg-secondary/60',
@@ -1154,7 +1175,7 @@ function ServerRow({
       >
         <span
           className={cn(
-            'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors',
+            'relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors',
             active
               ? 'bg-vision/15 text-vision'
               : 'bg-secondary/80 text-muted-foreground',
@@ -1162,16 +1183,24 @@ function ServerRow({
         >
           {activating ? (
             <Loader2 size={15} className="animate-spin text-vision" />
-          ) : active ? (
-            <Check size={16} strokeWidth={2.5} />
           ) : (
-            <Globe size={15} />
+            <>
+              <CountryFlag code={country.code} />
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-vision text-vision-foreground ring-2 ring-card"
+                >
+                  <Check size={10} strokeWidth={3} />
+                </span>
+              )}
+            </>
           )}
         </span>
 
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-medium leading-snug text-foreground">
-            {server.name}
+            {country.cleanName}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[11px] text-muted-foreground">
             <span className={cn('font-semibold', protocolTextClass(server.protocol))}>
@@ -1183,6 +1212,8 @@ function ServerRow({
                 <span>{part}</span>
               </span>
             ))}
+            <span className="opacity-40">·</span>
+            <span className="vision-sensitive truncate">{server.address}</span>
           </div>
         </div>
       </button>
@@ -1465,7 +1496,7 @@ function ShareDialog({
         <div className="flex flex-col items-center gap-4 py-2">
           {svgMarkup && (
             <div
-              className="w-52 rounded-2xl bg-white p-3 shadow-sm"
+              className="vision-sensitive w-52 rounded-2xl bg-white p-3 shadow-sm"
               dangerouslySetInnerHTML={{ __html: svgMarkup }}
             />
           )}
@@ -1473,7 +1504,7 @@ function ShareDialog({
             <Input
               readOnly
               value={data?.uri ?? ''}
-              className="flex-1 font-mono text-xs"
+              className="vision-sensitive flex-1 font-mono text-xs"
             />
             <Button size="sm" onClick={handleCopy} className="gap-1.5">
               <Copy size={13} /> {t('servers.copyUri')}
@@ -1515,7 +1546,7 @@ function JsonPreviewDialog({
           <DialogTitle>{t('servers.jsonTitle')}</DialogTitle>
           <DialogDescription>{data?.name}</DialogDescription>
         </DialogHeader>
-        <pre className="vision-scroll max-h-[60dvh] overflow-auto rounded-xl border border-border bg-secondary/50 p-3.5 font-mono text-xs leading-relaxed text-foreground">
+        <pre className="vision-scroll vision-sensitive max-h-[60dvh] overflow-auto rounded-xl border border-border bg-secondary/50 p-3.5 font-mono text-xs leading-relaxed text-foreground">
           {data?.json ?? ''}
         </pre>
         <div className="flex justify-end">

@@ -33,6 +33,8 @@ class VisionVpnService : VpnService() {
         const val EXTRA_CONFIG_PATH = "config_path"
         const val EXTRA_MIXED_PORT = "mixed_port"
         const val EXTRA_SERVER_NAME = "server_name"
+        const val EXTRA_PER_APP_MODE = "per_app_mode"
+        const val EXTRA_PER_APP_LIST = "per_app_list"
     }
 
     private var tunInterface: ParcelFileDescriptor? = null
@@ -49,12 +51,14 @@ class VisionVpnService : VpnService() {
                 val configPath = intent.getStringExtra(EXTRA_CONFIG_PATH)
                 val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 2080)
                 val serverName = intent.getStringExtra(EXTRA_SERVER_NAME) ?: "Vision VPN"
+                val perAppMode = intent.getStringExtra(EXTRA_PER_APP_MODE) ?: "all"
+                val perAppList = intent.getStringArrayListExtra(EXTRA_PER_APP_LIST) ?: arrayListOf()
                 if (configPath.isNullOrBlank()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 startForegroundCompat(serverName)
-                startTunnel(configPath, mixedPort)
+                startTunnel(configPath, mixedPort, perAppMode, perAppList)
                 return START_STICKY
             }
         }
@@ -107,7 +111,12 @@ class VisionVpnService : VpnService() {
     }
 
     @Synchronized
-    private fun startTunnel(configPath: String, mixedPort: Int) {
+    private fun startTunnel(
+        configPath: String,
+        mixedPort: Int,
+        perAppMode: String = "all",
+        perAppList: List<String> = emptyList(),
+    ) {
         stopTunnel()
 
         try {
@@ -147,10 +156,31 @@ class VisionVpnService : VpnService() {
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
 
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (e: Exception) {
-                Log.w(TAG, "addDisallowedApplication warning: ${e.message}")
+            // Apply Per-App Split Tunneling (always exclude Vision's own package to prevent loops)
+            val cleanApps = perAppList.map { it.trim() }.filter { it.isNotEmpty() && it != packageName }
+            if (perAppMode == "only" && cleanApps.isNotEmpty()) {
+                for (pkg in cleanApps) {
+                    try {
+                        builder.addAllowedApplication(pkg)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "addAllowedApplication($pkg) warning: ${e.message}")
+                    }
+                }
+            } else {
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (e: Exception) {
+                    Log.w(TAG, "addDisallowedApplication warning: ${e.message}")
+                }
+                if (perAppMode == "bypass") {
+                    for (pkg in cleanApps) {
+                        try {
+                            builder.addDisallowedApplication(pkg)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "addDisallowedApplication($pkg) warning: ${e.message}")
+                        }
+                    }
+                }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

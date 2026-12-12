@@ -18,6 +18,8 @@ class StartVpnArgs {
     var configPath: String = ""
     var mixedPort: Int = 2080
     var serverName: String = "Vision VPN"
+    var perAppMode: String = "all"
+    var perAppList: Array<String> = emptyArray()
 }
 
 @TauriPlugin
@@ -25,6 +27,28 @@ class VisionVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Volatile
     private var pendingArgs: StartVpnArgs? = null
+
+    @Volatile
+    private var pendingDeepLink: String? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val uri = intent.dataString
+        if (!uri.isNullOrBlank()) {
+            pendingDeepLink = uri
+            trigger("deep-link", JSObject().put("uri", uri))
+        }
+    }
+
+    @Command
+    fun getPendingDeepLink(invoke: Invoke) {
+        val uri = pendingDeepLink ?: activity.intent?.dataString
+        pendingDeepLink = null
+        if (!uri.isNullOrBlank()) {
+            activity.intent?.data = null
+        }
+        invoke.resolve(JSObject().put("uri", uri ?: ""))
+    }
 
     @Command
     fun startVpn(invoke: Invoke) {
@@ -71,6 +95,8 @@ class VisionVpnPlugin(private val activity: Activity) : Plugin(activity) {
             putExtra(VisionVpnService.EXTRA_CONFIG_PATH, args.configPath)
             putExtra(VisionVpnService.EXTRA_MIXED_PORT, args.mixedPort)
             putExtra(VisionVpnService.EXTRA_SERVER_NAME, args.serverName)
+            putExtra(VisionVpnService.EXTRA_PER_APP_MODE, args.perAppMode)
+            putStringArrayListExtra(VisionVpnService.EXTRA_PER_APP_LIST, ArrayList(args.perAppList.toList()))
         }
         ContextCompat.startForegroundService(activity, intent)
     }

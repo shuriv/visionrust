@@ -242,6 +242,36 @@ for (const perm of perms) {
   }
 }
 
+if (!manifest.includes('android:scheme="vision"')) {
+  const schemes = [
+    'vision',
+    'happ',
+    'v2rayng',
+    'sub',
+    'vless',
+    'vmess',
+    'trojan',
+    'ss',
+    'hysteria2',
+    'hy2',
+    'tuic',
+    'wireguard',
+  ]
+  const dataLines = schemes
+    .map((s) => `                <data android:scheme="${s}" />`)
+    .join('\n')
+  const deepLinkFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+${dataLines}
+            </intent-filter>
+        </activity>`
+  manifest = manifest.replace('</activity>', deepLinkFilter)
+  console.log('[setup-android] Added URL scheme deep-link intent filters (vision://, happ://, vless://, ...)')
+}
+
 if (!manifest.includes('VisionVpnService')) {
   const serviceXml = `
         <service

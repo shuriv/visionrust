@@ -2,20 +2,26 @@
 
 import dynamic from 'next/dynamic'
 import { useEffect } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'motion/react'
 import { toast } from 'sonner'
 import { useVisionStore, type Sector } from '@/lib/store'
 import { useT } from '@/lib/i18n-react'
 import {
   isTauri,
+  getAppSettings,
+  DEFAULT_APP_SETTINGS,
   listenVpnStatus,
   listenTraffic,
   listenAutoSwitch,
   listenSettingsChanged,
   listenActiveServerChanged,
   listenImportUriRequested,
-  importBulkUris,
+  listenSubscriptionsUpdated,
+  listenSleepDisconnected,
+  listenWifiEvent,
+  importDeepLink,
+  takePendingDeepLink,
   vpnStatus,
 } from '@/lib/tauri-bridge'
 import { VisionDock } from '@/components/vision/vision-dock'
@@ -53,6 +59,31 @@ export default function Home() {
   const sector = useVisionStore((s) => s.sector)
   const setSector = useVisionStore((s) => s.setSector)
   const locale = useVisionStore((s) => s.locale)
+
+  const { data: appSettings = DEFAULT_APP_SETTINGS } = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: getAppSettings,
+    staleTime: 60_000,
+  })
+
+  // Apply Appearance & Privacy preferences live to <html>
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.font = appSettings.ui_font || 'unbounded'
+    root.dataset.fontSmoothing = String(appSettings.font_smoothing ?? true)
+    root.dataset.reduceMotion = String(appSettings.reduce_motion ?? false)
+    root.dataset.compact = String(appSettings.compact_mode ?? false)
+    root.dataset.privacy = String(appSettings.privacy_mode ?? false)
+    const scale = Math.min(125, Math.max(80, Number(appSettings.ui_scale) || 100))
+    root.style.fontSize = `${scale}%`
+  }, [
+    appSettings.ui_font,
+    appSettings.font_smoothing,
+    appSettings.reduce_motion,
+    appSettings.compact_mode,
+    appSettings.privacy_mode,
+    appSettings.ui_scale,
+  ])
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -156,13 +187,33 @@ export default function Home() {
         }),
         listenImportUriRequested(async (uri) => {
           try {
-            const res = await importBulkUris(uri)
+            const res = await importDeepLink(uri)
             if (res.imported > 0) {
               qc.invalidateQueries({ queryKey: ['servers'] })
+              qc.invalidateQueries({ queryKey: ['subscriptions'] })
               toast.success(`${t('servers.imported')} (${res.imported})`)
               useVisionStore.getState().setSector('servers')
             }
-          } catch {}
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : t('servers.parseError'))
+          }
+        }),
+        listenSubscriptionsUpdated((ev) => {
+          qc.invalidateQueries({ queryKey: ['servers'] })
+          qc.invalidateQueries({ queryKey: ['subscriptions'] })
+          toast.info(
+            `${t('servers.subscriptionImported')} (${ev.imported})`,
+          )
+        }),
+        listenSleepDisconnected(() => {
+          toast.info(t('settings.sleepDisconnectedToast'))
+        }),
+        listenWifiEvent((ev) => {
+          toast.info(
+            ev.action === 'disconnected'
+              ? `${t('settings.wifiTrustedToast')}: ${ev.ssid}`
+              : `${t('settings.wifiUntrustedToast')}: ${ev.ssid}`,
+          )
         }),
       ])
       if (cancelled) {
@@ -176,6 +227,20 @@ export default function Home() {
     vpnStatus()
       .then((st) => {
         if (!cancelled) applyStatus(st)
+      })
+      .catch(() => {})
+
+    // Check cold-start Android deep link (vision://, happ://, vless://...)
+    takePendingDeepLink()
+      .then(async (uri) => {
+        if (cancelled || !uri) return
+        const res = await importDeepLink(uri)
+        if (res.imported > 0) {
+          qc.invalidateQueries({ queryKey: ['servers'] })
+          qc.invalidateQueries({ queryKey: ['subscriptions'] })
+          toast.success(`${t('servers.imported')} (${res.imported})`)
+          useVisionStore.getState().setSector('servers')
+        }
       })
       .catch(() => {})
 

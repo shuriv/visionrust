@@ -1,6 +1,7 @@
 // lib.rs — Vision VPN Tauri library entry point (desktop + mobile).
 
 pub mod config;
+pub mod cores;
 pub mod storage;
 pub mod vpn;
 
@@ -55,19 +56,30 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn take_pending_deep_link(_app: tauri::AppHandle) -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        return android_vpn::take_pending_deep_link(&_app);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
 
-    // Desktop-only single-instance: re-opening Vision restores it from tray
-    // and passes any CLI URI argument (e.g., vless://...) to the running UI.
+    // Desktop-only plugins: single-instance deep-link handler, autostart, and global hotkeys.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         builder = builder
             .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
                 tray::show_main_window(app);
                 for arg in argv.into_iter().skip(1) {
-                    if config::is_supported_proxy_uri(&arg) {
+                    if storage::is_supported_deep_link(&arg) {
                         let _ = app.emit("import-uri-requested", &arg);
                     }
                 }
@@ -75,7 +87,8 @@ pub fn run() {
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::LaunchAgent,
                 Some(vec!["--minimized"]),
-            ));
+            ))
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
 
     builder = builder.plugin(
@@ -101,7 +114,7 @@ pub fn run() {
             app.manage(db);
             app.manage(Mutex::new(VpnState::default()));
             app.manage(LogBuffer::default());
-            log::info!("Vision VPN v2.0.1 backend started.");
+            log::info!("Vision VPN v3.0.0 backend started.");
 
             let settings = storage::load_app_settings(app.handle());
 
@@ -110,6 +123,8 @@ pub fn run() {
                 if let Err(e) = tray::setup_tray(app.handle()) {
                     log::warn!("System tray setup failed: {}", e);
                 }
+
+                vpn::apply_global_hotkeys(app.handle(), &settings);
 
                 // Start minimized to tray if configured OR launched with `--minimized`.
                 let launched_minimized = std::env::args().any(|a| a == "--minimized");
@@ -120,13 +135,29 @@ pub fn run() {
                 }
             }
 
-            // Deferred startup tasks: subscription auto-refresh + auto-connect.
+            // Spawn background monitors (sleep guard, Wi-Fi automation, periodic sub refresh).
+            vpn::spawn_background_services(app.handle().clone());
+
+            // Deferred startup tasks: cold-launch deep-link URI, subscription refresh, startup ping, auto-connect.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    for arg in std::env::args().skip(1) {
+                        if storage::is_supported_deep_link(&arg) {
+                            let _ = handle.emit("import-uri-requested", &arg);
+                        }
+                    }
+                }
 
                 if settings.auto_update_subs {
                     let _ = storage::refresh_all_subscriptions(handle.clone()).await;
+                }
+
+                if settings.ping_on_startup {
+                    let _ = storage::ping_all_servers(handle.clone()).await;
                 }
 
                 let should_connect = if settings.auto_connect {
@@ -167,7 +198,7 @@ pub fn run() {
             let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
-            // VPN
+            // VPN & Runtime
             vpn::vpn_connect,
             vpn::vpn_connect_fastest,
             vpn::vpn_disconnect,
@@ -175,12 +206,29 @@ pub fn run() {
             vpn::get_logs,
             vpn::clear_logs,
             vpn::get_system_info,
+            vpn::get_clash_connections,
+            vpn::close_clash_connection,
+            vpn::get_runtime_metrics,
+            vpn::reset_network,
+            vpn::get_current_wifi_ssid,
+            vpn::register_url_schemes,
+            // Multi-core engine manager
+            cores::get_installed_cores,
+            cores::check_core_updates,
+            cores::download_core_binary,
             // Settings & system
             storage::get_app_settings,
             storage::save_app_settings,
+            storage::clear_dns_cache,
+            storage::refresh_geo_rulesets,
+            storage::export_full_backup,
+            storage::import_full_backup,
+            storage::webdav_sync_push,
+            storage::webdav_sync_pull,
             get_autostart_enabled,
             set_autostart_enabled,
             quit_app,
+            take_pending_deep_link,
             // Servers
             storage::list_servers,
             storage::create_server,
@@ -190,6 +238,7 @@ pub fn run() {
             storage::get_active_server,
             storage::import_vless_key,
             storage::import_bulk_uris,
+            storage::import_deep_link,
             storage::export_server_uri,
             storage::preview_singbox_config,
             storage::ping_server,

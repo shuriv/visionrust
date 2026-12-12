@@ -15,6 +15,8 @@ struct StartVpnArgs {
     config_path: String,
     mixed_port: u16,
     server_name: String,
+    per_app_mode: String,
+    per_app_list: Vec<String>,
 }
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
@@ -32,6 +34,8 @@ pub fn start_android_vpn(
     config_path: String,
     mixed_port: u16,
     server_name: String,
+    per_app_mode: String,
+    per_app_list: Vec<String>,
 ) -> Result<(), String> {
     let handle = app
         .try_state::<AndroidVpnHandle<tauri::Wry>>()
@@ -44,6 +48,8 @@ pub fn start_android_vpn(
                 config_path,
                 mixed_port,
                 server_name,
+                per_app_mode,
+                per_app_list,
             },
         )
         .map(|_| ())
@@ -59,4 +65,16 @@ pub fn stop_android_vpn(app: &AppHandle) -> Result<(), String> {
         .run_mobile_plugin::<serde_json::Value>("stopVpn", serde_json::json!({}))
         .map(|_| ())
         .map_err(|e| format!("Android VpnService stop failed: {}", e))
+}
+
+pub fn take_pending_deep_link(app: &AppHandle) -> Option<String> {
+    let handle = app.try_state::<AndroidVpnHandle<tauri::Wry>>()?;
+    let val = handle
+        .0
+        .run_mobile_plugin::<serde_json::Value>("getPendingDeepLink", serde_json::json!({}))
+        .ok()?;
+    val.get("uri")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }

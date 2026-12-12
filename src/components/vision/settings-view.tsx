@@ -1,164 +1,224 @@
 'use client'
 
-// Vision VPN — Settings view organized into 4 focused sub-tabs:
-// General · Network · Rules & Auto · System
+// Vision VPN — Settings view (v3.0.0)
+// Organized into 7 clean, mobile-friendly tabs:
+// General · Appearance · Tunnel · DNS & Rules · Subscriptions · Automation · System
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTheme } from 'next-themes'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { motion } from 'motion/react'
 import {
+  Sliders,
+  Palette,
+  Network,
+  Route,
+  Rss,
+  Wifi,
+  Wrench,
   Sun,
   Moon,
   Monitor,
-  SlidersHorizontal,
-  Shield,
-  Route,
-  Wrench,
-  Trash2,
   Download,
   Upload,
   RefreshCw,
-  Save,
+  Trash2,
+  Loader2,
+  Shield,
+  ShieldAlert,
+  Cpu,
+  CloudUpload,
+  CloudDownload,
+  Link2,
+  Plus,
+  Check,
+  EyeOff,
+  Keyboard,
 } from 'lucide-react'
 
 import { useT } from '@/lib/i18n-react'
-import { useVisionStore, type Theme } from '@/lib/store'
+import { useVisionStore } from '@/lib/store'
+import { formatBytes } from '@/lib/format'
 import {
-  listServers as bridgeListServers,
-  createServer as bridgeCreateServer,
+  DEFAULT_APP_SETTINGS,
   getAppSettings,
   saveAppSettings,
   getAutostartEnabled,
   setAutostartEnabled,
   getSystemInfo,
-  isTauri,
-  makeServer,
-  DEFAULT_APP_SETTINGS,
+  getInstalledCores,
+  checkCoreUpdates,
+  downloadCoreBinary,
+  getRuntimeMetrics,
+  getCurrentWifiSsid,
+  resetNetwork,
+  registerUrlSchemes,
+  clearDnsCache,
+  refreshGeoRulesets,
+  exportFullBackup,
+  importFullBackup,
+  webdavSyncPush,
+  webdavSyncPull,
   type AppSettings,
-  type VlessServer,
+  type CoreUpdateInfo,
 } from '@/lib/tauri-bridge'
 import { cn } from '@/lib/utils'
-import { Separator } from '@/components/ui/separator'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { Switch } from '@/components/ui/switch'
+import { Separator } from '@/components/ui/separator'
 import {
   Select,
-  SelectContent,
-  SelectItem,
   SelectTrigger,
   SelectValue,
+  SelectContent,
+  SelectItem,
 } from '@/components/ui/select'
 
-const APP_VERSION = '2.0.1'
+const APP_VERSION = '3.0.0'
+const GITHUB_REPO = 'shuriv/visionrust'
 
-type SettingsTab = 'general' | 'network' | 'rules' | 'system'
+type SettingsTab =
+  | 'general'
+  | 'appearance'
+  | 'tunnel'
+  | 'dns'
+  | 'subs'
+  | 'automation'
+  | 'system'
 
-const DNS_PRESETS = [
-  { key: 'settings.dnsPresetCloudflare', value: 'https://1.1.1.1/dns-query,1.1.1.1' },
-  { key: 'settings.dnsPresetGoogle', value: 'https://8.8.8.8/dns-query,8.8.8.8' },
-  { key: 'settings.dnsPresetAdguard', value: 'https://dns.adguard-dns.com/dns-query,94.140.14.14' },
-  { key: 'settings.dnsPresetQuad9', value: 'https://9.9.9.9/dns-query,9.9.9.9' },
+const REMOTE_DNS_PRESETS = [
+  { label: 'Cloudflare DoH', value: 'https://1.1.1.1/dns-query' },
+  { label: 'AdGuard DoT', value: 'tls://dns.adguard-dns.com' },
+  { label: 'AdGuard DoQ', value: 'quic://dns.adguard-dns.com' },
+  { label: 'Google DoH', value: 'https://8.8.8.8/dns-query' },
 ] as const
 
-interface ImportedServer {
-  name?: unknown
-  address?: unknown
-  port?: unknown
-  uuid?: unknown
-  userId?: unknown
-  protocol?: unknown
-  encryption?: unknown
-  network?: unknown
-  flow?: unknown
-  sni?: unknown
-  security?: unknown
-  ws_path?: unknown
-  ws_host?: unknown
-  grpc_service_name?: unknown
-  reality_public_key?: unknown
-  reality_short_id?: unknown
-  tls_insecure?: unknown
-  alpn?: unknown
-  utls_fingerprint?: unknown
-  routing?: unknown
-  dns_servers?: unknown
-  mtu?: unknown
-  tuic_congestion_control?: unknown
-  tuic_udp_relay_mode?: unknown
-  wg_private_key?: unknown
-  wg_public_key?: unknown
-  wg_preshared_key?: unknown
-  wg_local_address?: unknown
-  wg_reserved?: unknown
-}
+const UA_PRESETS = [
+  { label: 'Vision', value: 'VisionVPN/3.0 v2rayNG/1.8.5' },
+  { label: 'Happ', value: 'Happ/2.4.0' },
+  { label: 'v2rayN', value: 'v2rayN/7.0' },
+  { label: 'Clash Verge', value: 'clash-verge/v2.0.0' },
+  { label: 'Hiddify', value: 'HiddifyNext/2.0.0' },
+] as const
+
+const UI_SCALES = [85, 90, 100, 110, 120] as const
 
 export function SettingsView() {
-  const { t } = useT()
-  const { setTheme: setNextTheme } = useTheme()
-  const queryClient = useQueryClient()
-
-  const locale = useVisionStore((s) => s.locale)
+  const { t, locale } = useT()
   const setLocale = useVisionStore((s) => s.setLocale)
-  const theme = useVisionStore((s) => s.theme)
-  const setStoreTheme = useVisionStore((s) => s.setTheme)
+  const { theme, setTheme } = useTheme()
+  const qc = useQueryClient()
   const connState = useVisionStore((s) => s.connState)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const { data: savedSettings = DEFAULT_APP_SETTINGS } = useQuery({
+  const [tab, setTab] = useState<SettingsTab>('general')
+  const [saving, setSaving] = useState(false)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [checkingCores, setCheckingCores] = useState(false)
+  const [downloadingCore, setDownloadingCore] = useState<string | null>(null)
+  const [coreUpdates, setCoreUpdates] = useState<Record<string, CoreUpdateInfo>>({})
+  const [resettingNet, setResettingNet] = useState(false)
+  const [clearingDns, setClearingDns] = useState(false)
+  const [refreshingGeo, setRefreshingGeo] = useState(false)
+  const [syncingWebdav, setSyncingWebdav] = useState<'push' | 'pull' | null>(null)
+  const [registeringSchemes, setRegisteringSchemes] = useState(false)
+
+  const { data: settings = DEFAULT_APP_SETTINGS } = useQuery({
     queryKey: ['app-settings'],
     queryFn: getAppSettings,
-  })
-
-  const { data: sysInfo } = useQuery({
-    queryKey: ['system-info'],
-    queryFn: getSystemInfo,
-    staleTime: Infinity,
   })
 
   const { data: autostart = false } = useQuery({
     queryKey: ['autostart'],
     queryFn: getAutostartEnabled,
-    enabled: isTauri,
   })
 
-  const [tab, setTab] = useState<SettingsTab>('general')
-  const [draft, setDraft] = useState<AppSettings>(savedSettings)
-  const [dirty, setDirty] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [checking, setChecking] = useState(false)
-  const [exporting, setExporting] = useState(false)
-  const [importing, setImporting] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  const { data: sysInfo } = useQuery({
+    queryKey: ['system-info'],
+    queryFn: getSystemInfo,
+    staleTime: 60_000,
+  })
 
-  const dnsId = useId()
-  const portId = useId()
-  const mtuId = useId()
-  const bypassId = useId()
-  const proxyId = useId()
-  const intervalId = useId()
-  const thresholdId = useId()
+  const { data: installedCores = [], refetch: refetchCores } = useQuery({
+    queryKey: ['installed-cores'],
+    queryFn: getInstalledCores,
+    staleTime: 30_000,
+  })
 
+  const { data: metrics } = useQuery({
+    queryKey: ['runtime-metrics'],
+    queryFn: getRuntimeMetrics,
+    refetchInterval: tab === 'system' ? 3000 : false,
+  })
+
+  const { data: wifiSsid, refetch: refetchWifi } = useQuery({
+    queryKey: ['current-wifi'],
+    queryFn: getCurrentWifiSsid,
+    enabled: tab === 'automation',
+  })
+
+  // Local text drafts synced when persisted settings load/change
+  const [draft, setDraft] = useState<AppSettings>(DEFAULT_APP_SETTINGS)
   useEffect(() => {
-    setDraft(savedSettings)
-    setDirty(false)
-  }, [savedSettings])
+    setDraft(settings)
+  }, [settings])
 
-  async function persistSettings(next: AppSettings, notifyReconnect = false) {
+  async function patchSettings(patch: Partial<AppSettings>, silent = false) {
+    const next: AppSettings = { ...settings, ...patch }
+    setDraft(next)
     setSaving(true)
     try {
-      const result = await saveAppSettings(next)
-      setDraft(result)
-      setDirty(false)
-      queryClient.setQueryData(['app-settings'], result)
-      toast.success(
-        notifyReconnect && connState === 'connected'
-          ? `${t('settings.saved')} · ${t('settings.reconnectHint')}`
-          : t('settings.saved'),
-      )
+      const saved = await saveAppSettings(next)
+      qc.setQueryData(['app-settings'], saved)
+      if (!silent) {
+        const netKeys: (keyof AppSettings)[] = [
+          'core_engine',
+          'connection_mode',
+          'mixed_port',
+          'tun_stack',
+          'auto_detect_interface',
+          'routing_mode',
+          'remote_dns',
+          'direct_dns',
+          'bootstrap_dns',
+          'fakeip_enabled',
+          'dns_hijack',
+          'dns_cache_enabled',
+          'custom_hosts',
+          'domain_strategy',
+          'ip_preference',
+          'geo_source',
+          'ad_block',
+          'ipv6_enabled',
+          'kill_switch',
+          'mtu',
+          'sniffing',
+          'mux_enabled',
+          'mux_protocol',
+          'mux_max_connections',
+          'mux_padding',
+          'fragment_enabled',
+          'fragment_length',
+          'fragment_interval',
+          'global_utls',
+          'global_allow_insecure',
+          'per_app_mode',
+          'per_app_list',
+          'group_strategy',
+          'custom_bypass_rules',
+          'custom_proxy_rules',
+        ]
+        const touchedNetwork = Object.keys(patch).some((k) =>
+          netKeys.includes(k as keyof AppSettings),
+        )
+        toast.success(
+          connState === 'connected' && touchedNetwork
+            ? t('settings.reconnectHint')
+            : t('settings.saved'),
+        )
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t('common.error'))
     } finally {
@@ -166,59 +226,96 @@ export function SettingsView() {
     }
   }
 
-  function toggleInstant<K extends keyof AppSettings>(
-    key: K,
-    value: AppSettings[K],
-    notifyReconnect = false,
-  ) {
-    const next = { ...draft, [key]: value }
-    setDraft(next)
-    void persistSettings(next, notifyReconnect)
-  }
-
-  async function handleAutostartChange(enabled: boolean) {
+  async function handleToggleAutostart(enabled: boolean) {
     try {
-      const actual = await setAutostartEnabled(enabled)
-      queryClient.setQueryData(['autostart'], actual)
+      const result = await setAutostartEnabled(enabled)
+      qc.setQueryData(['autostart'], result)
       toast.success(t('settings.saved'))
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t('common.error'))
     }
   }
 
-  function handleClearCache() {
-    queryClient.clear()
-    useVisionStore.setState({
-      theme: 'system',
-      pingMs: {},
-      ipInfo: null,
-    })
-    setNextTheme('system')
+  async function handleCheckCores() {
+    setCheckingCores(true)
     try {
-      localStorage.removeItem('theme')
-    } catch {}
-    toast.success(t('settings.cacheCleared'))
+      const list = await checkCoreUpdates()
+      const map: Record<string, CoreUpdateInfo> = {}
+      for (const item of list) map[item.core] = item
+      setCoreUpdates(map)
+      toast.success(t('settings.coreCheckUpdates'))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setCheckingCores(false)
+    }
   }
 
-  async function handleExport() {
-    setExporting(true)
+  async function handleDownloadCore(core: string) {
+    setDownloadingCore(core)
     try {
-      const servers = await bridgeListServers()
-      const blob = new Blob(
-        [
-          JSON.stringify(
-            {
-              version: APP_VERSION,
-              exportedAt: new Date().toISOString(),
-              settings: draft,
-              servers,
-            },
-            null,
-            2,
-          ),
-        ],
-        { type: 'application/json' },
-      )
+      const res = await downloadCoreBinary(core)
+      await refetchCores()
+      toast.success(`${t('settings.coreUpdated')}: ${res.core} ${res.version}`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setDownloadingCore(null)
+    }
+  }
+
+  async function handleClearDnsCache() {
+    setClearingDns(true)
+    try {
+      const msg = await clearDnsCache()
+      toast.success(msg)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setClearingDns(false)
+    }
+  }
+
+  async function handleRefreshGeo() {
+    setRefreshingGeo(true)
+    try {
+      const msg = await refreshGeoRulesets()
+      toast.success(msg)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setRefreshingGeo(false)
+    }
+  }
+
+  async function handleRegisterUrlSchemes() {
+    setRegisteringSchemes(true)
+    try {
+      const schemes = await registerUrlSchemes()
+      toast.success(`${t('settings.urlSchemesRegistered')} (${schemes.length})`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setRegisteringSchemes(false)
+    }
+  }
+
+  async function handleResetNetwork() {
+    setResettingNet(true)
+    try {
+      const steps = await resetNetwork()
+      toast.success(`${t('settings.fixNetworkDone')} (${steps.length})`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setResettingNet(false)
+    }
+  }
+
+  async function handleExportBackup() {
+    try {
+      const json = await exportFullBackup()
+      const blob = new Blob([json], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
@@ -227,493 +324,1604 @@ export function SettingsView() {
       a.click()
       document.body.removeChild(a)
       URL.revokeObjectURL(url)
-      toast.success(t('settings.exportConfig'))
-    } catch {
-      toast.error(t('common.error'))
-    } finally {
-      setExporting(false)
+      toast.success(t('settings.saved'))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
     }
   }
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleImportBackup(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-
-    setImporting(true)
     try {
       const text = await file.text()
-      const parsed = JSON.parse(text) as unknown
-      const list = extractServerList(parsed)
-      if (list.length === 0) {
-        toast.error(t('common.error'))
-        return
-      }
-
-      let ok = 0
-      let fail = 0
-      for (const srv of list) {
-        const server = buildServer(srv)
-        if (!server) {
-          fail++
-          continue
-        }
-        try {
-          await bridgeCreateServer(server)
-          ok++
-        } catch {
-          fail++
-        }
-      }
-      await queryClient.invalidateQueries({ queryKey: ['servers'] })
-      if (fail === 0) {
-        toast.success(`${t('settings.importConfig')} — ${ok}`)
-      } else {
-        toast.message(`${t('settings.importConfig')} — ${ok}/${list.length}`)
-      }
-    } catch {
-      toast.error(t('common.error'))
-    } finally {
-      setImporting(false)
+      const res = await importFullBackup(text)
+      qc.invalidateQueries({ queryKey: ['app-settings'] })
+      qc.invalidateQueries({ queryKey: ['servers'] })
+      qc.invalidateQueries({ queryKey: ['subscriptions'] })
+      toast.success(
+        `${t('settings.saved')} (${res.servers_restored} ${t('servers.subServers')})`,
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('common.error'))
     }
+  }
+
+  async function handleWebdavPush() {
+    setSyncingWebdav('push')
+    try {
+      await patchSettings(
+        {
+          webdav_url: draft.webdav_url,
+          webdav_username: draft.webdav_username,
+          webdav_password: draft.webdav_password,
+        },
+        true,
+      )
+      await webdavSyncPush()
+      toast.success(t('settings.webdavPushed'))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setSyncingWebdav(null)
+    }
+  }
+
+  async function handleWebdavPull() {
+    setSyncingWebdav('pull')
+    try {
+      await patchSettings(
+        {
+          webdav_url: draft.webdav_url,
+          webdav_username: draft.webdav_username,
+          webdav_password: draft.webdav_password,
+        },
+        true,
+      )
+      const res = await webdavSyncPull()
+      qc.invalidateQueries({ queryKey: ['app-settings'] })
+      qc.invalidateQueries({ queryKey: ['servers'] })
+      qc.invalidateQueries({ queryKey: ['subscriptions'] })
+      toast.success(
+        `${t('settings.webdavPulled')} (${res.servers_restored} ${t('servers.subServers')})`,
+      )
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('common.error'))
+    } finally {
+      setSyncingWebdav(null)
+    }
+  }
+
+  function handleClearUiCache() {
+    const keepKeys = ['vision-ui']
+    Object.keys(localStorage).forEach((k) => {
+      if (!keepKeys.includes(k)) localStorage.removeItem(k)
+    })
+    qc.invalidateQueries()
+    toast.success(t('settings.cacheCleared'))
   }
 
   async function handleCheckUpdates() {
-    setChecking(true)
+    setCheckingUpdate(true)
     try {
       const r = await fetch(
-        'https://api.github.com/repos/shuriv/visionrust/releases/latest',
+        `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
         { headers: { Accept: 'application/vnd.github+json' } },
       )
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      const data = (await r.json()) as { tag_name?: string }
-      const latest = (data.tag_name ?? '').replace(/^v/, '')
-      const isNewer = (a: string, b: string): boolean => {
-        const pa = a.split('.').map((n) => parseInt(n, 10) || 0)
-        const pb = b.split('.').map((n) => parseInt(n, 10) || 0)
-        for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-          if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)
-        }
-        return false
+      if (!r.ok) {
+        toast.info(`${t('settings.upToDate')} (v${APP_VERSION})`)
+        return
       }
-      if (latest && isNewer(latest, APP_VERSION)) {
-        toast.success(`${t('settings.updateAvailable')}: ${data.tag_name}`)
+      const data = (await r.json()) as { tag_name?: string; html_url?: string }
+      const latest = (data.tag_name ?? '').replace(/^v/i, '')
+      if (latest && latest !== APP_VERSION) {
+        toast.info(`${t('settings.updateAvailable')}: v${latest}`, {
+          action: data.html_url
+            ? {
+                label: 'GitHub',
+                onClick: () => window.open(data.html_url, '_blank'),
+              }
+            : undefined,
+        })
       } else {
-        toast.success(t('settings.upToDate'))
+        toast.success(`${t('settings.upToDate')} (v${APP_VERSION})`)
       }
     } catch {
-      toast.error(t('common.error'))
+      toast.info(`${t('settings.upToDate')} (v${APP_VERSION})`)
     } finally {
-      setChecking(false)
+      setCheckingUpdate(false)
     }
   }
 
-  const isDesktop =
-    !sysInfo || (sysInfo.platform !== 'android' && sysInfo.platform !== 'ios')
+  function handleAddCurrentWifi() {
+    if (!wifiSsid) return
+    const existing = draft.trusted_wifi_ssids
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (existing.some((s) => s.toLowerCase() === wifiSsid.toLowerCase())) {
+      toast.info(wifiSsid)
+      return
+    }
+    const next = [...existing, wifiSsid].join(', ')
+    void patchSettings({ trusted_wifi_ssids: next })
+  }
 
-  const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'general', label: t('settings.tabGeneral'), icon: <SlidersHorizontal size={14} /> },
-    { id: 'network', label: t('settings.tabNetwork'), icon: <Shield size={14} /> },
-    { id: 'rules', label: t('settings.tabRules'), icon: <Route size={14} /> },
-    { id: 'system', label: t('settings.tabSystem'), icon: <Wrench size={14} /> },
+  const tabs: { key: SettingsTab; label: string; icon: typeof Sliders }[] = [
+    { key: 'general', label: t('settings.tabGeneral'), icon: Sliders },
+    { key: 'appearance', label: t('settings.tabAppearance'), icon: Palette },
+    { key: 'tunnel', label: t('settings.tabTunnel'), icon: Network },
+    { key: 'dns', label: t('settings.tabDns'), icon: Route },
+    { key: 'subs', label: t('settings.tabSubs'), icon: Rss },
+    { key: 'automation', label: t('settings.tabAutomation'), icon: Wifi },
+    { key: 'system', label: t('settings.tabSystem'), icon: Wrench },
   ]
 
+  const isDesktop = sysInfo?.platform !== 'android' && sysInfo?.platform !== 'ios'
+  const currentTheme = theme ?? 'dark'
+
   return (
-    <div className="vision-sector-in mx-auto w-full max-w-2xl">
-      <header className="mb-4">
+    <div className="vision-sector-in mx-auto w-full max-w-3xl">
+      <header className="flex items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
           {t('settings.title')}
         </h1>
+        {saving && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
       </header>
 
-      {/* Sub-tabs navigation */}
+      {/* Horizontally scrollable 7-tab strip (zero truncation on 390px mobile, clean single row on desktop) */}
       <div
         role="tablist"
         aria-label={t('settings.title')}
-        className="vision-hide-scroll mb-5 flex gap-1 overflow-x-auto rounded-2xl border border-border bg-card p-1"
+        className="vision-hide-scroll mt-4 flex gap-1 overflow-x-auto rounded-2xl border border-border bg-card p-1"
       >
-        {tabs.map((item) => {
-          const active = tab === item.id
+        {tabs.map(({ key, label, icon: Icon }) => {
+          const active = tab === key
           return (
             <button
-              key={item.id}
+              key={key}
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setTab(item.id)}
+              onClick={() => setTab(key)}
               className={cn(
-                'relative flex shrink-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-medium transition-colors sm:px-3',
-                active ? 'text-vision' : 'text-muted-foreground hover:text-foreground',
+                'flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-colors',
+                active
+                  ? 'bg-vision/12 text-vision'
+                  : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              {active && (
-                <motion.span
-                  layoutId="settings-subtab-active"
-                  className="absolute inset-0 rounded-xl border border-vision/35 bg-vision/10"
-                  transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-                />
-              )}
-              <span className="relative z-10 hidden shrink-0 sm:inline-flex">{item.icon}</span>
-              <span className="relative z-10">{item.label}</span>
+              <Icon size={14} className="shrink-0" />
+              <span>{label}</span>
             </button>
           )
         })}
       </div>
 
-      {/* Tab 1: General & Startup */}
+      {/* ================================================================= */}
+      {/* TAB 1: GENERAL                                                    */}
+      {/* ================================================================= */}
       {tab === 'general' && (
-        <div className="space-y-4">
-          <Section>
-            <Row label={t('settings.language')}>
-              <LanguagePicker locale={locale} onChange={(l) => setLocale(l)} />
-            </Row>
-            <Separator />
-            <Row label={t('settings.theme')}>
-              <ThemePicker
-                theme={theme}
-                onChange={(next) => {
-                  setStoreTheme(next)
-                  setNextTheme(next)
-                }}
+        <div className="mt-4 space-y-3">
+          <SectionCard>
+            <SettingRow label={t('settings.language')}>
+              <SegmentedControl
+                value={locale}
+                onChange={(v) => setLocale(v as 'en' | 'ru')}
+                options={[
+                  { value: 'en', label: 'EN' },
+                  { value: 'ru', label: 'RU' },
+                ]}
               />
-            </Row>
-          </Section>
+            </SettingRow>
 
-          <Section>
+            <Separator />
+
+            <SettingRow label={t('settings.theme')}>
+              <SegmentedControl
+                value={currentTheme}
+                onChange={(v) => setTheme(v)}
+                options={[
+                  { value: 'light', label: t('settings.themeLight'), icon: Sun },
+                  { value: 'dark', label: t('settings.themeDark'), icon: Moon },
+                  { value: 'system', label: t('settings.themeSystem'), icon: Monitor },
+                ]}
+              />
+            </SettingRow>
+          </SectionCard>
+
+          <SectionCard>
             {isDesktop && (
               <>
                 <ToggleRow
                   label={t('settings.minimizeToTray')}
-                  description={t('settings.minimizeToTrayDesc')}
-                  checked={draft.minimize_to_tray}
-                  onCheckedChange={(v) => toggleInstant('minimize_to_tray', v)}
+                  checked={settings.minimize_to_tray}
+                  onCheckedChange={(v) => patchSettings({ minimize_to_tray: v })}
                 />
                 <Separator />
                 <ToggleRow
                   label={t('settings.startMinimized')}
-                  checked={draft.start_minimized}
-                  onCheckedChange={(v) => toggleInstant('start_minimized', v)}
+                  checked={settings.start_minimized}
+                  onCheckedChange={(v) => patchSettings({ start_minimized: v })}
                 />
                 <Separator />
-                {isTauri && (
-                  <>
-                    <ToggleRow
-                      label={t('settings.launchAtStartup')}
-                      checked={autostart}
-                      onCheckedChange={(v) => void handleAutostartChange(v)}
-                    />
-                    <Separator />
-                  </>
-                )}
+                <ToggleRow
+                  label={t('settings.launchAtStartup')}
+                  checked={autostart}
+                  onCheckedChange={handleToggleAutostart}
+                />
+                <Separator />
               </>
             )}
             <ToggleRow
               label={t('settings.autoConnect')}
-              checked={draft.auto_connect}
-              onCheckedChange={(v) => toggleInstant('auto_connect', v)}
+              checked={settings.auto_connect}
+              onCheckedChange={(v) => patchSettings({ auto_connect: v })}
             />
             <Separator />
             <ToggleRow
-              label={t('settings.autoUpdateSubs')}
-              checked={draft.auto_update_subs}
-              onCheckedChange={(v) => toggleInstant('auto_update_subs', v)}
+              label={t('settings.disconnectOnSleep')}
+              checked={settings.disconnect_on_sleep}
+              onCheckedChange={(v) => patchSettings({ disconnect_on_sleep: v })}
             />
-          </Section>
+          </SectionCard>
+
+          {isDesktop && (
+            <SectionCard title={t('settings.hotkeys')} icon={Keyboard}>
+              <ToggleRow
+                label={t('settings.hotkeysEnabled')}
+                checked={settings.hotkeys_enabled}
+                onCheckedChange={(v) => patchSettings({ hotkeys_enabled: v })}
+              />
+              {settings.hotkeys_enabled && (
+                <>
+                  <Separator />
+                  <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-muted-foreground">
+                        {t('settings.hotkeyToggleVpn')}
+                      </label>
+                      <Input
+                        value={draft.hotkey_toggle_vpn}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, hotkey_toggle_vpn: e.target.value }))
+                        }
+                        onBlur={() =>
+                          patchSettings({ hotkey_toggle_vpn: draft.hotkey_toggle_vpn })
+                        }
+                        className="h-9 font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-muted-foreground">
+                        {t('settings.hotkeySwitchRouting')}
+                      </label>
+                      <Input
+                        value={draft.hotkey_switch_routing}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, hotkey_switch_routing: e.target.value }))
+                        }
+                        onBlur={() =>
+                          patchSettings({
+                            hotkey_switch_routing: draft.hotkey_switch_routing,
+                          })
+                        }
+                        className="h-9 font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-muted-foreground">
+                        {t('settings.hotkeyToggleMode')}
+                      </label>
+                      <Input
+                        value={draft.hotkey_toggle_mode}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, hotkey_toggle_mode: e.target.value }))
+                        }
+                        onBlur={() =>
+                          patchSettings({ hotkey_toggle_mode: draft.hotkey_toggle_mode })
+                        }
+                        className="h-9 font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+            </SectionCard>
+          )}
         </div>
       )}
 
-      {/* Tab 2: Network & Core */}
-      {tab === 'network' && (
-        <div className="space-y-4">
-          <Section>
+      {/* ================================================================= */}
+      {/* TAB 2: APPEARANCE                                                 */}
+      {/* ================================================================= */}
+      {tab === 'appearance' && (
+        <div className="mt-4 space-y-3">
+          <SectionCard title={t('settings.appearance')} icon={Palette}>
+            <SettingRow label={t('settings.fontFamily')}>
+              <Select
+                value={settings.ui_font}
+                onValueChange={(v) =>
+                  patchSettings({ ui_font: v as AppSettings['ui_font'] })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-56">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unbounded">{t('settings.fontUnbounded')}</SelectItem>
+                  <SelectItem value="drabina">{t('settings.fontDrabina')}</SelectItem>
+                  <SelectItem value="system">{t('settings.fontSystem')}</SelectItem>
+                  <SelectItem value="mono">{t('settings.fontMono')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+
+            <Separator />
+
+            <SettingRow label={t('settings.uiScale')}>
+              <SegmentedControl
+                value={String(settings.ui_scale)}
+                onChange={(v) => patchSettings({ ui_scale: Number(v) })}
+                options={UI_SCALES.map((s) => ({
+                  value: String(s),
+                  label: `${s}%`,
+                }))}
+              />
+            </SettingRow>
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.fontSmoothing')}
+              checked={settings.font_smoothing}
+              onCheckedChange={(v) => patchSettings({ font_smoothing: v })}
+            />
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.hardwareAccel')}
+              checked={settings.hardware_acceleration}
+              onCheckedChange={(v) => patchSettings({ hardware_acceleration: v })}
+            />
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.reduceMotion')}
+              checked={settings.reduce_motion}
+              onCheckedChange={(v) => patchSettings({ reduce_motion: v })}
+            />
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.compactMode')}
+              checked={settings.compact_mode}
+              onCheckedChange={(v) => patchSettings({ compact_mode: v })}
+            />
+          </SectionCard>
+
+          <SectionCard title={t('settings.privacyMode')} icon={EyeOff}>
+            <ToggleRow
+              label={t('settings.privacyMode')}
+              hint={t('settings.privacyModeDesc')}
+              checked={settings.privacy_mode}
+              onCheckedChange={(v) => patchSettings({ privacy_mode: v })}
+            />
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3: TUNNEL & CORE                                              */}
+      {/* ================================================================= */}
+      {tab === 'tunnel' && (
+        <div className="mt-4 space-y-3">
+          {/* Core Engine Selector + GitHub Updater */}
+          <SectionCard
+            title={t('settings.coreEngine')}
+            icon={Cpu}
+            headerRight={
+              isDesktop ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleCheckCores}
+                  disabled={checkingCores}
+                  className="h-7 gap-1.5 rounded-lg text-xs"
+                >
+                  {checkingCores ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <RefreshCw size={12} />
+                  )}
+                  {t('settings.coreCheckUpdates')}
+                </Button>
+              ) : undefined
+            }
+          >
+            <div className="space-y-2">
+              {installedCores.map((c) => {
+                const selected = settings.core_engine === c.core
+                const upd = coreUpdates[c.core]
+                const isDl = downloadingCore === c.core
+                return (
+                  <div
+                    key={c.core}
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition-colors',
+                      selected
+                        ? 'border-vision/45 bg-vision/[0.07]'
+                        : 'border-border bg-secondary/25',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      disabled={!c.supported_on_platform}
+                      onClick={() =>
+                        patchSettings({
+                          core_engine: c.core as AppSettings['core_engine'],
+                        })
+                      }
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-50"
+                    >
+                      <span
+                        className={cn(
+                          'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border',
+                          selected
+                            ? 'border-vision bg-vision text-vision-foreground'
+                            : 'border-border bg-card',
+                        )}
+                      >
+                        {selected && <Check size={11} strokeWidth={3} />}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-foreground">
+                          {c.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          {c.installed
+                            ? `v${c.version ?? 'ok'}`
+                            : t('settings.coreNotInstalled')}
+                          {upd?.latest_version && (
+                            <span className="ml-2 text-vision">
+                              → v{upd.latest_version}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+
+                    {isDesktop && c.supported_on_platform && (
+                      <Button
+                        size="sm"
+                        variant={c.installed && !upd?.update_available ? 'outline' : 'default'}
+                        disabled={downloadingCore != null}
+                        onClick={() => handleDownloadCore(c.core)}
+                        className={cn(
+                          'h-8 gap-1.5 rounded-lg text-xs',
+                          (!c.installed || upd?.update_available) &&
+                            'bg-vision text-vision-foreground hover:bg-vision/90',
+                        )}
+                      >
+                        {isDl ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Download size={12} />
+                        )}
+                        {c.installed ? t('settings.coreUpdate') : t('settings.coreDownload')}
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </SectionCard>
+
+          {/* Connection & TUN Interface */}
+          <SectionCard title={t('settings.tunInterface')} icon={Network}>
             {isDesktop && (
               <>
-                <div className="py-3">
-                  <div className="mb-2.5 text-sm font-medium">
-                    {t('settings.connectionMode')}
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {(
-                      [
-                        {
-                          value: 'proxy',
-                          title: t('settings.modeProxy'),
-                          desc: t('settings.modeProxyDesc'),
-                        },
-                        {
-                          value: 'tun',
-                          title: t('settings.modeTun'),
-                          desc: t('settings.modeTunDesc'),
-                        },
-                      ] as const
-                    ).map((opt) => {
-                      const active = draft.connection_mode === opt.value
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() =>
-                            toggleInstant('connection_mode', opt.value, true)
-                          }
-                          className={cn(
-                            'rounded-xl border p-3 text-left transition-[border-color,background-color,transform] active:scale-[0.98]',
-                            active
-                              ? 'border-vision/45 bg-vision/10'
-                              : 'border-border bg-secondary/40 hover:border-foreground/20',
-                          )}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-semibold">{opt.title}</span>
-                            <span
-                              className={cn(
-                                'h-2 w-2 rounded-full',
-                                active ? 'bg-vision' : 'bg-foreground/20',
-                              )}
-                            />
-                          </div>
-                          <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
-                            {opt.desc}
-                          </p>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
+                <SettingRow label={t('settings.connectionMode')}>
+                  <SegmentedControl
+                    value={settings.connection_mode}
+                    onChange={(v) =>
+                      patchSettings({ connection_mode: v as 'proxy' | 'tun' })
+                    }
+                    options={[
+                      { value: 'proxy', label: t('settings.modeProxy') },
+                      { value: 'tun', label: t('settings.modeTun') },
+                    ]}
+                  />
+                </SettingRow>
                 <Separator />
               </>
             )}
 
-            <Row label={t('settings.routingMode')}>
+            <SettingRow label={t('settings.tunStack')}>
+              <SegmentedControl
+                value={settings.tun_stack}
+                onChange={(v) =>
+                  patchSettings({ tun_stack: v as AppSettings['tun_stack'] })
+                }
+                options={[
+                  { value: 'system', label: 'System' },
+                  { value: 'gvisor', label: 'gVisor' },
+                  { value: 'mixed', label: 'Mixed' },
+                ]}
+              />
+            </SettingRow>
+
+            <Separator />
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  {t('settings.mixedPort')}
+                </label>
+                <Input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={draft.mixed_port}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, mixed_port: Number(e.target.value) }))
+                  }
+                  onBlur={() => {
+                    const n = draft.mixed_port
+                    if (Number.isFinite(n) && n >= 1024 && n <= 65535 && n !== settings.mixed_port) {
+                      void patchSettings({ mixed_port: n })
+                    }
+                  }}
+                  className="h-9 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  {t('settings.mtu')}
+                </label>
+                <Input
+                  type="number"
+                  min={576}
+                  max={9000}
+                  value={draft.mtu}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, mtu: Number(e.target.value) }))
+                  }
+                  onBlur={() => {
+                    const n = draft.mtu
+                    if (Number.isFinite(n) && n >= 576 && n <= 9000 && n !== settings.mtu) {
+                      void patchSettings({ mtu: n })
+                    }
+                  }}
+                  className="h-9 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.killSwitch')}
+              checked={settings.kill_switch}
+              onCheckedChange={(v) => patchSettings({ kill_switch: v })}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.autoDetectInterface')}
+              checked={settings.auto_detect_interface}
+              onCheckedChange={(v) => patchSettings({ auto_detect_interface: v })}
+            />
+            <Separator />
+            <SettingRow label={t('settings.ipPreference')}>
               <Select
-                value={draft.routing_mode}
+                value={settings.ip_preference}
                 onValueChange={(v) =>
-                  toggleInstant(
-                    'routing_mode',
-                    v as AppSettings['routing_mode'],
-                    true,
-                  )
+                  patchSettings({ ip_preference: v as AppSettings['ip_preference'] })
                 }
               >
-                <SelectTrigger className="w-full text-xs sm:w-48">
+                <SelectTrigger className="w-full sm:w-48">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="bypass-lan">{t('servers.routingBypassLan')}</SelectItem>
-                  <SelectItem value="bypass-ru">{t('servers.routingBypassRu')}</SelectItem>
-                  <SelectItem value="bypass-cn">{t('servers.routingBypassCn')}</SelectItem>
-                  <SelectItem value="global">{t('servers.routingGlobal')}</SelectItem>
+                  <SelectItem value="auto">{t('settings.ipAuto')}</SelectItem>
+                  <SelectItem value="prefer_ipv4">{t('settings.ipPreferV4')}</SelectItem>
+                  <SelectItem value="prefer_ipv6">{t('settings.ipPreferV6')}</SelectItem>
+                  <SelectItem value="ipv4_only">{t('settings.ipV4Only')}</SelectItem>
+                  <SelectItem value="ipv6_only">{t('settings.ipV6Only')}</SelectItem>
                 </SelectContent>
               </Select>
-            </Row>
-            <Separator />
-            <ToggleRow
-              label={t('settings.adBlock')}
-              description={t('settings.adBlockDesc')}
-              checked={draft.ad_block}
-              onCheckedChange={(v) => toggleInstant('ad_block', v, true)}
-            />
-            <Separator />
-            <ToggleRow
-              label={t('settings.killSwitch')}
-              description={t('settings.killSwitchDesc')}
-              checked={draft.kill_switch}
-              onCheckedChange={(v) => toggleInstant('kill_switch', v, true)}
-            />
-            <Separator />
-            <ToggleRow
-              label={t('settings.ipv6')}
-              description={t('settings.ipv6Desc')}
-              checked={draft.ipv6_enabled}
-              onCheckedChange={(v) => toggleInstant('ipv6_enabled', v, true)}
-            />
-          </Section>
+            </SettingRow>
+          </SectionCard>
 
-          <Section>
-            <div className="space-y-3 py-3">
-              <div className="space-y-1.5">
-                <Label htmlFor={dnsId} className="text-xs text-muted-foreground">
-                  {t('settings.dnsServers')}
-                </Label>
-                <Input
-                  id={dnsId}
-                  value={draft.dns_servers}
-                  onChange={(e) => {
-                    setDraft((d) => ({ ...d, dns_servers: e.target.value }))
-                    setDirty(true)
-                  }}
-                  className="font-mono text-xs"
-                />
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {DNS_PRESETS.map((p) => (
-                    <button
-                      key={p.key}
-                      type="button"
-                      onClick={() => {
-                        const next = { ...draft, dns_servers: p.value }
-                        setDraft(next)
-                        void persistSettings(next, true)
-                      }}
-                      className={cn(
-                        'rounded-lg border px-2 py-1 text-[11px] transition-colors',
-                        draft.dns_servers === p.value
-                          ? 'border-vision/45 bg-vision/12 text-vision'
-                          : 'border-border text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {t(p.key)}
-                    </button>
-                  ))}
+          {/* Protocol, Mux, Fragmentation & uTLS */}
+          <SectionCard title={t('settings.protocolAndDpi')}>
+            <ToggleRow
+              label={t('settings.sniffing')}
+              checked={settings.sniffing}
+              onCheckedChange={(v) => patchSettings({ sniffing: v })}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.muxEnabled')}
+              checked={settings.mux_enabled}
+              onCheckedChange={(v) => patchSettings({ mux_enabled: v })}
+            />
+            {settings.mux_enabled && (
+              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.muxProtocol')}
+                  </label>
+                  <Select
+                    value={settings.mux_protocol}
+                    onValueChange={(v) =>
+                      patchSettings({
+                        mux_protocol: v as AppSettings['mux_protocol'],
+                      })
+                    }
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="h2mux">h2mux</SelectItem>
+                      <SelectItem value="smux">smux</SelectItem>
+                      <SelectItem value="yamux">yamux</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.muxMaxConns')}
+                  </label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={32}
+                    value={draft.mux_max_connections}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        mux_max_connections: Number(e.target.value),
+                      }))
+                    }
+                    onBlur={() =>
+                      patchSettings({
+                        mux_max_connections: draft.mux_max_connections,
+                      })
+                    }
+                    className="h-9 font-mono text-xs"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  <div className="flex w-full items-center justify-between rounded-lg border border-border px-2.5 py-1.5">
+                    <span className="text-xs">{t('settings.muxPadding')}</span>
+                    <Switch
+                      checked={settings.mux_padding}
+                      onCheckedChange={(v) => patchSettings({ mux_padding: v })}
+                    />
+                  </div>
                 </div>
               </div>
+            )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor={portId} className="text-xs text-muted-foreground">
-                    {t('settings.mixedPort')}
-                  </Label>
-                  <Input
-                    id={portId}
-                    type="number"
-                    value={draft.mixed_port}
-                    onChange={(e) => {
-                      setDraft((d) => ({
-                        ...d,
-                        mixed_port: Number(e.target.value) || 2080,
-                      }))
-                      setDirty(true)
-                    }}
-                    className="font-mono text-xs tabular-nums"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor={mtuId} className="text-xs text-muted-foreground">
-                    {t('settings.mtu')}
-                  </Label>
-                  <Input
-                    id={mtuId}
-                    type="number"
-                    value={draft.mtu}
-                    onChange={(e) => {
-                      setDraft((d) => ({
-                        ...d,
-                        mtu: Number(e.target.value) || 1420,
-                      }))
-                      setDirty(true)
-                    }}
-                    className="font-mono text-xs tabular-nums"
-                  />
-                </div>
-              </div>
-            </div>
-          </Section>
-        </div>
-      )}
+            <Separator />
 
-      {/* Tab 3: Rules & Auto-Switch */}
-      {tab === 'rules' && (
-        <div className="space-y-4">
-          <Section>
             <ToggleRow
-              label={t('settings.autoSwitch')}
-              description={t('settings.autoSwitchDesc')}
-              checked={draft.auto_switch}
-              onCheckedChange={(v) => toggleInstant('auto_switch', v, true)}
+              label={t('settings.fragmentEnabled')}
+              checked={settings.fragment_enabled}
+              onCheckedChange={(v) => patchSettings({ fragment_enabled: v })}
             />
-            {draft.auto_switch && (
-              <div className="grid grid-cols-1 gap-3 pb-3 pt-1 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor={intervalId} className="text-xs text-muted-foreground">
-                    {t('settings.autoSwitchInterval')}
-                  </Label>
+            {settings.fragment_enabled && (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.fragmentLength')}
+                  </label>
                   <Input
-                    id={intervalId}
-                    type="number"
-                    min={15}
-                    value={draft.auto_switch_interval_sec}
-                    onChange={(e) => {
-                      setDraft((d) => ({
-                        ...d,
-                        auto_switch_interval_sec: Number(e.target.value) || 60,
-                      }))
-                      setDirty(true)
-                    }}
-                    className="font-mono text-xs tabular-nums"
+                    value={draft.fragment_length}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, fragment_length: e.target.value }))
+                    }
+                    onBlur={() =>
+                      patchSettings({ fragment_length: draft.fragment_length })
+                    }
+                    className="h-9 font-mono text-xs"
+                    placeholder="10-50"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor={thresholdId} className="text-xs text-muted-foreground">
-                    {t('settings.autoSwitchThreshold')}
-                  </Label>
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.fragmentInterval')}
+                  </label>
                   <Input
-                    id={thresholdId}
-                    type="number"
-                    min={50}
-                    value={draft.auto_switch_threshold_ms}
-                    onChange={(e) => {
-                      setDraft((d) => ({
-                        ...d,
-                        auto_switch_threshold_ms: Number(e.target.value) || 450,
-                      }))
-                      setDirty(true)
-                    }}
-                    className="font-mono text-xs tabular-nums"
+                    value={draft.fragment_interval}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, fragment_interval: e.target.value }))
+                    }
+                    onBlur={() =>
+                      patchSettings({ fragment_interval: draft.fragment_interval })
+                    }
+                    className="h-9 font-mono text-xs"
+                    placeholder="10-30"
                   />
                 </div>
               </div>
             )}
-          </Section>
 
-          <Section title={t('settings.splitRules')}>
-            <div className="space-y-3 py-2">
-              <div className="space-y-1.5">
-                <Label htmlFor={bypassId} className="text-xs text-muted-foreground">
-                  {t('settings.customBypass')}
-                </Label>
-                <Textarea
-                  id={bypassId}
-                  rows={3}
-                  value={draft.custom_bypass_rules}
-                  onChange={(e) => {
-                    setDraft((d) => ({ ...d, custom_bypass_rules: e.target.value }))
-                    setDirty(true)
-                  }}
-                  placeholder={t('settings.customBypassPlaceholder')}
-                  className="font-mono text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor={proxyId} className="text-xs text-muted-foreground">
-                  {t('settings.customProxy')}
-                </Label>
-                <Textarea
-                  id={proxyId}
-                  rows={3}
-                  value={draft.custom_proxy_rules}
-                  onChange={(e) => {
-                    setDraft((d) => ({ ...d, custom_proxy_rules: e.target.value }))
-                    setDirty(true)
-                  }}
-                  placeholder={t('settings.customProxyPlaceholder')}
-                  className="font-mono text-xs"
-                />
-              </div>
-            </div>
-          </Section>
+            <Separator />
+
+            <SettingRow label={t('settings.globalUtls')}>
+              <Select
+                value={settings.global_utls}
+                onValueChange={(v) =>
+                  patchSettings({ global_utls: v as AppSettings['global_utls'] })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{t('settings.globalUtlsAuto')}</SelectItem>
+                  <SelectItem value="chrome">Chrome</SelectItem>
+                  <SelectItem value="firefox">Firefox</SelectItem>
+                  <SelectItem value="safari">Safari</SelectItem>
+                  <SelectItem value="edge">Edge</SelectItem>
+                  <SelectItem value="ios">iOS</SelectItem>
+                  <SelectItem value="android">Android</SelectItem>
+                  <SelectItem value="randomized">Randomized</SelectItem>
+                  <SelectItem value="random">Random</SelectItem>
+                  <SelectItem value="none">{t('settings.globalUtlsNone')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.globalAllowInsecure')}
+              checked={settings.global_allow_insecure}
+              onCheckedChange={(v) => patchSettings({ global_allow_insecure: v })}
+            />
+          </SectionCard>
+
+          {/* Per-App Split Tunneling */}
+          <SectionCard title={t('settings.perAppTitle')}>
+            <SettingRow label={t('settings.perAppMode')}>
+              <SegmentedControl
+                value={settings.per_app_mode}
+                onChange={(v) =>
+                  patchSettings({
+                    per_app_mode: v as AppSettings['per_app_mode'],
+                  })
+                }
+                options={[
+                  { value: 'all', label: t('settings.perAppAll') },
+                  { value: 'bypass', label: t('settings.perAppBypass') },
+                  { value: 'only', label: t('settings.perAppOnly') },
+                ]}
+              />
+            </SettingRow>
+            {settings.per_app_mode !== 'all' && (
+              <Textarea
+                rows={3}
+                value={draft.per_app_list}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, per_app_list: e.target.value }))
+                }
+                onBlur={() => patchSettings({ per_app_list: draft.per_app_list })}
+                placeholder={t('settings.perAppPlaceholder')}
+                className="font-mono text-xs"
+              />
+            )}
+          </SectionCard>
         </div>
       )}
 
-      {/* Tab 4: System, Backup & About */}
-      {tab === 'system' && (
-        <div className="space-y-4">
-          <Section>
-            <Row label={t('settings.logLevel')}>
+      {/* ================================================================= */}
+      {/* TAB 4: DNS & RULES                                                */}
+      {/* ================================================================= */}
+      {tab === 'dns' && (
+        <div className="mt-4 space-y-3">
+          <SectionCard title={t('settings.splitDnsTitle')}>
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-foreground">
+                {t('settings.remoteDns')}
+              </label>
+              <Input
+                value={draft.remote_dns}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, remote_dns: e.target.value }))
+                }
+                onBlur={() => patchSettings({ remote_dns: draft.remote_dns })}
+                className="font-mono text-xs"
+                placeholder="https://1.1.1.1/dns-query"
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {REMOTE_DNS_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => patchSettings({ remote_dns: p.value })}
+                    className={cn(
+                      'rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                      settings.remote_dns === p.value
+                        ? 'border-vision/45 bg-vision/10 text-vision'
+                        : 'border-border bg-secondary/40 text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  {t('settings.directDns')}
+                </label>
+                <Input
+                  value={draft.direct_dns}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, direct_dns: e.target.value }))
+                  }
+                  onBlur={() => patchSettings({ direct_dns: draft.direct_dns })}
+                  className="h-9 font-mono text-xs"
+                  placeholder="https://77.88.8.8/dns-query"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  {t('settings.bootstrapDns')}
+                </label>
+                <Input
+                  value={draft.bootstrap_dns}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, bootstrap_dns: e.target.value }))
+                  }
+                  onBlur={() =>
+                    patchSettings({ bootstrap_dns: draft.bootstrap_dns })
+                  }
+                  className="h-9 font-mono text-xs"
+                  placeholder="1.1.1.1"
+                />
+              </div>
+            </div>
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.fakeIp')}
+              checked={settings.fakeip_enabled}
+              onCheckedChange={(v) => patchSettings({ fakeip_enabled: v })}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.dnsHijack')}
+              checked={settings.dns_hijack}
+              onCheckedChange={(v) => patchSettings({ dns_hijack: v })}
+            />
+            <Separator />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-medium">{t('settings.dnsCache')}</span>
+                <Switch
+                  checked={settings.dns_cache_enabled}
+                  onCheckedChange={(v) => patchSettings({ dns_cache_enabled: v })}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleClearDnsCache}
+                disabled={clearingDns}
+                className="h-8 gap-1.5 rounded-lg text-xs"
+              >
+                {clearingDns ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Trash2 size={12} />
+                )}
+                {t('settings.clearDnsCache')}
+              </Button>
+            </div>
+
+            <Separator />
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-foreground">
+                {t('settings.localHosts')}
+              </label>
+              <Textarea
+                rows={3}
+                value={draft.custom_hosts}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, custom_hosts: e.target.value }))
+                }
+                onBlur={() => patchSettings({ custom_hosts: draft.custom_hosts })}
+                placeholder={t('settings.localHostsPlaceholder')}
+                className="font-mono text-xs"
+              />
+            </div>
+          </SectionCard>
+
+          <SectionCard title={t('settings.splitRules')} icon={Route}>
+            <SettingRow label={t('settings.routingMode')}>
               <Select
-                value={draft.log_level}
+                value={settings.routing_mode}
                 onValueChange={(v) =>
-                  toggleInstant('log_level', v as AppSettings['log_level'], true)
+                  patchSettings({
+                    routing_mode: v as AppSettings['routing_mode'],
+                  })
                 }
               >
-                <SelectTrigger className="w-full text-xs sm:w-40">
+                <SelectTrigger className="w-full sm:w-52">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="bypass-lan">
+                    {t('servers.routingBypassLan')}
+                  </SelectItem>
+                  <SelectItem value="bypass-ru">
+                    {t('servers.routingBypassRu')}
+                  </SelectItem>
+                  <SelectItem value="bypass-cn">
+                    {t('servers.routingBypassCn')}
+                  </SelectItem>
+                  <SelectItem value="global">
+                    {t('servers.routingGlobal')}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+
+            <Separator />
+
+            <SettingRow label={t('settings.domainStrategy')}>
+              <SegmentedControl
+                value={settings.domain_strategy}
+                onChange={(v) =>
+                  patchSettings({
+                    domain_strategy: v as AppSettings['domain_strategy'],
+                  })
+                }
+                options={[
+                  { value: 'AsIs', label: 'AsIs' },
+                  { value: 'IPIfNonMatch', label: 'IPIfNonMatch' },
+                  { value: 'IPOnDemand', label: 'IPOnDemand' },
+                ]}
+              />
+            </SettingRow>
+
+            <Separator />
+
+            <SettingRow label={t('settings.geoSource')}>
+              <Select
+                value={settings.geo_source}
+                onValueChange={(v) =>
+                  patchSettings({ geo_source: v as AppSettings['geo_source'] })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-52">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="sagernet">SagerNet Official</SelectItem>
+                  <SelectItem value="loyalsoldier">MetaCubeX / Loyalsoldier</SelectItem>
+                  <SelectItem value="runetfreedom">RuNetFreedom</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+
+            <Separator />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-medium">{t('settings.geoAutoUpdate')}</span>
+                <Switch
+                  checked={settings.geo_auto_update}
+                  onCheckedChange={(v) => patchSettings({ geo_auto_update: v })}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleRefreshGeo}
+                disabled={refreshingGeo}
+                className="h-8 gap-1.5 rounded-lg text-xs"
+              >
+                {refreshingGeo ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={12} />
+                )}
+                {t('settings.refreshGeo')}
+              </Button>
+            </div>
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.adBlock')}
+              checked={settings.ad_block}
+              onCheckedChange={(v) => patchSettings({ ad_block: v })}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.ipv6')}
+              checked={settings.ipv6_enabled}
+              onCheckedChange={(v) => patchSettings({ ipv6_enabled: v })}
+            />
+
+            <Separator />
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-foreground">
+                {t('settings.customBypass')}
+              </label>
+              <Textarea
+                rows={3}
+                value={draft.custom_bypass_rules}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, custom_bypass_rules: e.target.value }))
+                }
+                onBlur={() =>
+                  patchSettings({ custom_bypass_rules: draft.custom_bypass_rules })
+                }
+                placeholder={t('settings.customBypassPlaceholder')}
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-foreground">
+                {t('settings.customProxy')}
+              </label>
+              <Textarea
+                rows={3}
+                value={draft.custom_proxy_rules}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, custom_proxy_rules: e.target.value }))
+                }
+                onBlur={() =>
+                  patchSettings({ custom_proxy_rules: draft.custom_proxy_rules })
+                }
+                placeholder={t('settings.customProxyPlaceholder')}
+                className="font-mono text-xs"
+              />
+            </div>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 5: SUBSCRIPTIONS, GROUPS, PING & URL SCHEMES                  */}
+      {/* ================================================================= */}
+      {tab === 'subs' && (
+        <div className="mt-4 space-y-3">
+          <SectionCard title={t('settings.subsTitle')} icon={Rss}>
+            <ToggleRow
+              label={t('settings.autoUpdateSubs')}
+              checked={settings.auto_update_subs}
+              onCheckedChange={(v) => patchSettings({ auto_update_subs: v })}
+            />
+
+            {settings.auto_update_subs && (
+              <>
+                <Separator />
+                <SettingRow label={t('settings.subUpdateInterval')}>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={720}
+                    value={draft.sub_update_interval_hours}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        sub_update_interval_hours: Number(e.target.value),
+                      }))
+                    }
+                    onBlur={() =>
+                      patchSettings({
+                        sub_update_interval_hours: draft.sub_update_interval_hours,
+                      })
+                    }
+                    className="h-9 w-24 font-mono text-xs"
+                  />
+                </SettingRow>
+              </>
+            )}
+
+            <Separator />
+            <ToggleRow
+              label={t('settings.notifySubUpdate')}
+              checked={settings.notify_on_sub_update}
+              onCheckedChange={(v) => patchSettings({ notify_on_sub_update: v })}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.subViaProxy')}
+              checked={settings.sub_via_proxy}
+              onCheckedChange={(v) => patchSettings({ sub_via_proxy: v })}
+            />
+            <Separator />
+            <ToggleRow
+              label={t('settings.sendHwid')}
+              checked={settings.send_hwid}
+              onCheckedChange={(v) => patchSettings({ send_hwid: v })}
+            />
+
+            <Separator />
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-foreground">
+                {t('settings.subUserAgent')}
+              </label>
+              <Input
+                value={draft.sub_user_agent}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, sub_user_agent: e.target.value }))
+                }
+                onBlur={() =>
+                  patchSettings({ sub_user_agent: draft.sub_user_agent })
+                }
+                className="font-mono text-xs"
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {UA_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => patchSettings({ sub_user_agent: p.value })}
+                    className={cn(
+                      'rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                      settings.sub_user_agent === p.value
+                        ? 'border-vision/45 bg-vision/10 text-vision'
+                        : 'border-border bg-secondary/40 text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <Separator />
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-foreground">
+                {t('settings.subFilterRegex')}
+              </label>
+              <Input
+                value={draft.sub_filter_regex}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, sub_filter_regex: e.target.value }))
+                }
+                onBlur={() =>
+                  patchSettings({ sub_filter_regex: draft.sub_filter_regex })
+                }
+                placeholder={t('settings.subFilterPlaceholder')}
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <ToggleRow
+              label={t('settings.subDeduplicate')}
+              checked={settings.sub_deduplicate}
+              onCheckedChange={(v) => patchSettings({ sub_deduplicate: v })}
+            />
+          </SectionCard>
+
+          <SectionCard title={t('settings.groupsAndPing')}>
+            <SettingRow label={t('settings.groupStrategy')}>
+              <Select
+                value={settings.group_strategy}
+                onValueChange={(v) =>
+                  patchSettings({
+                    group_strategy: v as AppSettings['group_strategy'],
+                  })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-52">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="manual">{t('settings.groupManual')}</SelectItem>
+                  <SelectItem value="url-test">{t('settings.groupUrlTest')}</SelectItem>
+                  <SelectItem value="fallback">{t('settings.groupFallback')}</SelectItem>
+                  <SelectItem value="load-balance">{t('settings.groupLoadBalance')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+
+            <Separator />
+
+            <ToggleRow
+              label={t('settings.pingOnStartup')}
+              checked={settings.ping_on_startup}
+              onCheckedChange={(v) => patchSettings({ ping_on_startup: v })}
+            />
+
+            <Separator />
+
+            <SettingRow label={t('settings.defaultSort')}>
+              <Select
+                value={settings.default_sort}
+                onValueChange={(v) =>
+                  patchSettings({
+                    default_sort: v as AppSettings['default_sort'],
+                  })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">{t('servers.sortDefault')}</SelectItem>
+                  <SelectItem value="latency">{t('servers.sortLatency')}</SelectItem>
+                  <SelectItem value="name">{t('servers.sortName')}</SelectItem>
+                  <SelectItem value="protocol">{t('servers.sortProtocol')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+
+            <Separator />
+
+            <SettingRow label={t('settings.pingMethod')}>
+              <SegmentedControl
+                value={settings.ping_method}
+                onChange={(v) =>
+                  patchSettings({ ping_method: v as 'http' | 'tcp' })
+                }
+                options={[
+                  { value: 'http', label: t('settings.pingHttp') },
+                  { value: 'tcp', label: t('settings.pingTcp') },
+                ]}
+              />
+            </SettingRow>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  {t('settings.pingTestUrl')}
+                </label>
+                <Input
+                  value={draft.ping_test_url}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, ping_test_url: e.target.value }))
+                  }
+                  onBlur={() =>
+                    patchSettings({ ping_test_url: draft.ping_test_url })
+                  }
+                  className="h-9 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  {t('settings.pingTimeout')}
+                </label>
+                <Input
+                  type="number"
+                  min={500}
+                  max={15000}
+                  value={draft.ping_timeout_ms}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      ping_timeout_ms: Number(e.target.value),
+                    }))
+                  }
+                  onBlur={() =>
+                    patchSettings({ ping_timeout_ms: draft.ping_timeout_ms })
+                  }
+                  className="h-9 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {isDesktop && (
+              <>
+                <Separator />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    vision:// · happ:// · v2rayng:// · vless:// · hy2://
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleRegisterUrlSchemes}
+                    disabled={registeringSchemes}
+                    className="h-8 gap-1.5 rounded-lg text-xs"
+                  >
+                    {registeringSchemes ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Link2 size={12} />
+                    )}
+                    {t('settings.registerUrlSchemes')}
+                  </Button>
+                </div>
+              </>
+            )}
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 6: AUTOMATION (Wi-Fi Trusted Networks & Auto-Switch)          */}
+      {/* ================================================================= */}
+      {tab === 'automation' && (
+        <div className="mt-4 space-y-3">
+          {isDesktop && (
+            <SectionCard title={t('settings.wifiTitle')} icon={Wifi}>
+              <ToggleRow
+                label={t('settings.wifiAutomation')}
+                checked={settings.wifi_automation}
+                onCheckedChange={(v) => patchSettings({ wifi_automation: v })}
+              />
+
+              <Separator />
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-muted-foreground">
+                  {t('settings.wifiCurrent')}:{' '}
+                  <span className="font-mono font-medium text-foreground">
+                    {wifiSsid || t('settings.wifiNotConnected')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void refetchWifi()}
+                    className="h-7 px-2 text-xs"
+                  >
+                    <RefreshCw size={12} />
+                  </Button>
+                  {wifiSsid && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={handleAddCurrentWifi}
+                      className="h-7 gap-1 rounded-lg text-xs"
+                    >
+                      <Plus size={12} />
+                      {t('settings.wifiAddCurrent')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-foreground">
+                  {t('settings.wifiTrustedList')}
+                </label>
+                <Textarea
+                  rows={3}
+                  value={draft.trusted_wifi_ssids}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, trusted_wifi_ssids: e.target.value }))
+                  }
+                  onBlur={() =>
+                    patchSettings({ trusted_wifi_ssids: draft.trusted_wifi_ssids })
+                  }
+                  placeholder={t('settings.wifiTrustedPlaceholder')}
+                  className="font-mono text-xs"
+                />
+              </div>
+            </SectionCard>
+          )}
+
+          <SectionCard title={t('settings.automation')}>
+            <ToggleRow
+              label={t('settings.autoSwitch')}
+              checked={settings.auto_switch}
+              onCheckedChange={(v) => patchSettings({ auto_switch: v })}
+            />
+            {settings.auto_switch && (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.autoSwitchInterval')}
+                  </label>
+                  <Input
+                    type="number"
+                    min={15}
+                    max={3600}
+                    value={draft.auto_switch_interval_sec}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        auto_switch_interval_sec: Number(e.target.value),
+                      }))
+                    }
+                    onBlur={() =>
+                      patchSettings({
+                        auto_switch_interval_sec: draft.auto_switch_interval_sec,
+                      })
+                    }
+                    className="h-9 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.autoSwitchThreshold')}
+                  </label>
+                  <Input
+                    type="number"
+                    min={50}
+                    max={5000}
+                    value={draft.auto_switch_threshold_ms}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        auto_switch_threshold_ms: Number(e.target.value),
+                      }))
+                    }
+                    onBlur={() =>
+                      patchSettings({
+                        auto_switch_threshold_ms: draft.auto_switch_threshold_ms,
+                      })
+                    }
+                    className="h-9 font-mono text-xs"
+                  />
+                </div>
+              </div>
+            )}
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 7: SYSTEM (Fix Network, Backup/WebDAV, Memory, About)         */}
+      {/* ================================================================= */}
+      {tab === 'system' && (
+        <div className="mt-4 space-y-3">
+          {/* Fix Network Golden Button */}
+          <SectionCard title={t('settings.fixNetworkTitle')} icon={Wrench}>
+            <Button
+              variant="outline"
+              onClick={handleResetNetwork}
+              disabled={resettingNet}
+              className="w-full justify-center gap-2 rounded-xl border-vision/45 text-vision hover:bg-vision/10 hover:text-vision"
+            >
+              {resettingNet ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : (
+                <Wrench size={15} />
+              )}
+              {t('settings.fixNetworkBtn')}
+            </Button>
+          </SectionCard>
+
+          {/* Full Backup & WebDAV Cloud Sync */}
+          <SectionCard title={t('settings.webdavTitle')}>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExportBackup}
+                className="gap-1.5 rounded-xl"
+              >
+                <Download size={14} /> {t('settings.exportConfig')}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+                className="gap-1.5 rounded-xl"
+              >
+                <Upload size={14} /> {t('settings.importConfig')}
+              </Button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportBackup}
+                className="hidden"
+              />
+            </div>
+
+            <Separator />
+
+            <div className="space-y-2.5">
+              <div>
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  {t('settings.webdavUrl')}
+                </label>
+                <Input
+                  value={draft.webdav_url}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, webdav_url: e.target.value }))
+                  }
+                  onBlur={() => patchSettings({ webdav_url: draft.webdav_url })}
+                  placeholder="https://webdav.yandex.ru/vision/"
+                  className="vision-sensitive h-9 font-mono text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.webdavUser')}
+                  </label>
+                  <Input
+                    value={draft.webdav_username}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, webdav_username: e.target.value }))
+                    }
+                    onBlur={() =>
+                      patchSettings({ webdav_username: draft.webdav_username })
+                    }
+                    className="vision-sensitive h-9 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-muted-foreground">
+                    {t('settings.webdavPass')}
+                  </label>
+                  <Input
+                    type="password"
+                    value={draft.webdav_password}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, webdav_password: e.target.value }))
+                    }
+                    onBlur={() =>
+                      patchSettings({ webdav_password: draft.webdav_password })
+                    }
+                    className="h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleWebdavPush}
+                  disabled={syncingWebdav != null}
+                  className="gap-1.5 rounded-xl"
+                >
+                  {syncingWebdav === 'push' ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <CloudUpload size={14} />
+                  )}
+                  {t('settings.webdavPush')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleWebdavPull}
+                  disabled={syncingWebdav != null}
+                  className="gap-1.5 rounded-xl"
+                >
+                  {syncingWebdav === 'pull' ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <CloudDownload size={14} />
+                  )}
+                  {t('settings.webdavPull')}
+                </Button>
+              </div>
+            </div>
+          </SectionCard>
+
+          {/* Diagnostics & About */}
+          <SectionCard>
+            <SettingRow label={t('settings.logLevel')}>
+              <Select
+                value={settings.log_level}
+                onValueChange={(v) =>
+                  patchSettings({
+                    log_level: v as AppSettings['log_level'],
+                  })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-40">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -723,160 +1931,135 @@ export function SettingsView() {
                   <SelectItem value="error">{t('settings.logLevelError')}</SelectItem>
                 </SelectContent>
               </Select>
-            </Row>
-            <Separator />
-            <div className="flex flex-wrap gap-2 py-3">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleExport}
-                disabled={exporting}
-                className="active:scale-[0.96]"
-              >
-                <Download size={14} />
-                {t('settings.exportConfig')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={importing}
-                className="active:scale-[0.96]"
-              >
-                <Upload size={14} />
-                {t('settings.importConfig')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleClearCache}
-                className="active:scale-[0.96]"
-              >
-                <Trash2 size={14} />
-                {t('settings.clearCache')}
-              </Button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={handleFileChange}
-              />
-            </div>
-          </Section>
+            </SettingRow>
 
-          <Section>
-            <div className="flex flex-col items-center gap-2 py-4 text-center">
-              <img
-                src="/logo/vision_logo.svg"
-                alt="Vision"
-                width={50}
-                height={30}
-                className="h-8 w-auto"
-              />
-              <div className="font-display text-2xl tracking-tight">VISION</div>
-              <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-                <span>
-                  {t('settings.version')}{' '}
-                  <span className="font-mono tabular-nums text-foreground">
-                    {APP_VERSION}
+            <Separator />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <img
+                  src="/logo/vision_logo.svg"
+                  alt="Vision"
+                  width={36}
+                  height={22}
+                  className="h-6 w-auto"
+                />
+                <div className="flex items-baseline gap-2">
+                  <span className="font-display text-lg tracking-tight">VISION</span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    v{APP_VERSION}
                   </span>
-                </span>
-                {sysInfo?.singbox_version && (
-                  <>
-                    <span>·</span>
-                    <span>
-                      sing-box{' '}
-                      <span className="font-mono tabular-nums text-foreground">
-                        {sysInfo.singbox_version}
-                      </span>
-                    </span>
-                  </>
-                )}
-                {sysInfo && isDesktop && sysInfo.platform !== 'browser' && (
-                  <>
-                    <span>·</span>
-                    <span
-                      className={cn(
-                        'font-mono',
-                        sysInfo.is_elevated
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-amber-600 dark:text-amber-400',
-                      )}
-                    >
-                      {sysInfo.is_elevated
-                        ? t('settings.elevated')
-                        : t('settings.standardUser')}
-                    </span>
-                  </>
-                )}
+                </div>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="mt-2 active:scale-[0.96]"
-                onClick={handleCheckUpdates}
-                disabled={checking}
-              >
-                <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
-                {t('settings.checkUpdates')}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleClearUiCache}
+                  className="gap-1.5 rounded-xl text-xs text-muted-foreground"
+                >
+                  <Trash2 size={13} /> {t('settings.clearCache')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCheckUpdates}
+                  disabled={checkingUpdate}
+                  className="gap-1.5 rounded-xl text-xs"
+                >
+                  {checkingUpdate ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <RefreshCw size={13} />
+                  )}
+                  {t('settings.checkUpdates')}
+                </Button>
+              </div>
             </div>
-            <Separator />
-            <div className="flex justify-end py-2">
-              <span className="text-[11px] text-muted-foreground/70">
-                {t('settings.madeBy')}
-              </span>
-            </div>
-          </Section>
-        </div>
-      )}
 
-      {/* Floating Save bar when text/number inputs were modified */}
-      {dirty && (
-        <div className="sticky bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-30 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-vision/40 bg-card px-4 py-3 shadow-lg">
-          <span className="text-xs text-muted-foreground">
-            {t('settings.reconnectHint')}
-          </span>
-          <Button
-            size="sm"
-            disabled={saving}
-            onClick={() => void persistSettings(draft, true)}
-            className="shrink-0 gap-1.5 bg-vision text-vision-foreground hover:bg-vision/90"
-          >
-            <Save size={14} />
-            {t('common.save')}
-          </Button>
+            <Separator />
+
+            <div className="space-y-2 text-xs">
+              <InfoLine
+                label={t('settings.coreEngine')}
+                value={`${settings.core_engine}${sysInfo?.singbox_version && settings.core_engine === 'sing-box' ? ` v${sysInfo.singbox_version}` : ''}`}
+              />
+              {metrics && (
+                <>
+                  <InfoLine
+                    label={t('settings.memoryUsage')}
+                    value={
+                      metrics.memory_inuse_bytes > 0
+                        ? formatBytes(metrics.memory_inuse_bytes)
+                        : '—'
+                    }
+                  />
+                  <InfoLine
+                    label={t('settings.activeConns')}
+                    value={String(metrics.active_connections)}
+                  />
+                </>
+              )}
+              {sysInfo && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{t('settings.privileges')}</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono text-foreground">
+                    {sysInfo.is_elevated ? (
+                      <>
+                        <Shield size={12} className="text-emerald-600 dark:text-emerald-400" />
+                        {t('settings.elevated')}
+                      </>
+                    ) : (
+                      <>
+                        <ShieldAlert size={12} className="text-amber-600 dark:text-amber-400" />
+                        {t('settings.standardUser')}
+                      </>
+                    )}
+                  </span>
+                </div>
+              )}
+            </div>
+          </SectionCard>
         </div>
       )}
     </div>
   )
 }
 
-function Section({
+// ---------------------------------------------------------------------------
+// Clean shared primitives
+// ---------------------------------------------------------------------------
+
+function SectionCard({
   title,
+  icon: Icon,
+  headerRight,
   children,
 }: {
   title?: string
+  icon?: React.ComponentType<{ size?: number; className?: string }>
+  headerRight?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
-    <section className="glass-panel rounded-2xl px-4 py-2 sm:px-5 sm:py-2.5">
+    <section className="glass-panel rounded-2xl p-4 sm:p-5">
       {title && (
-        <h2 className="pb-1 pt-2 text-xs font-medium text-muted-foreground">
-          {title}
-        </h2>
+        <div className="mb-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {Icon && <Icon size={15} className="text-vision" />}
+            <h2 className="text-sm font-semibold tracking-tight text-foreground">
+              {title}
+            </h2>
+          </div>
+          {headerRight}
+        </div>
       )}
-      {children}
+      <div className="space-y-3.5">{children}</div>
     </section>
   )
 }
 
-function Row({
+function SettingRow({
   label,
   children,
 }: {
@@ -884,82 +2067,68 @@ function Row({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-      <span className="text-sm font-medium">{label}</span>
-      <div className="flex shrink-0 items-center">{children}</div>
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="text-sm font-medium text-foreground">{label}</div>
+      <div className="shrink-0">{children}</div>
     </div>
   )
 }
 
 function ToggleRow({
   label,
-  description,
+  hint,
   checked,
   onCheckedChange,
 }: {
   label: string
-  description?: string
+  hint?: string
   checked: boolean
-  onCheckedChange: (v: boolean) => void
+  onCheckedChange: (checked: boolean) => void
 }) {
-  const id = useId()
   return (
-    <div className="flex items-center justify-between gap-4 py-3">
+    <div className="flex items-center justify-between gap-4">
       <div className="min-w-0">
-        <Label htmlFor={id} className="cursor-pointer text-sm font-medium">
-          {label}
-        </Label>
-        {description && (
-          <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
-            {description}
-          </p>
+        <div className="text-sm font-medium text-foreground">{label}</div>
+        {hint && (
+          <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>
         )}
       </div>
-      <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
+      <Switch checked={checked} onCheckedChange={onCheckedChange} />
     </div>
   )
 }
 
-function LanguagePicker({
-  locale,
+function SegmentedControl({
+  value,
   onChange,
+  options,
 }: {
-  locale: 'en' | 'ru'
-  onChange: (l: 'en' | 'ru') => void
+  value: string
+  onChange: (value: string) => void
+  options: {
+    value: string
+    label: string
+    icon?: React.ComponentType<{ size?: number; className?: string }>
+  }[]
 }) {
-  const options: { value: 'en' | 'ru'; label: string }[] = [
-    { value: 'en', label: 'EN' },
-    { value: 'ru', label: 'RU' },
-  ]
   return (
-    <div
-      role="radiogroup"
-      aria-label="Language"
-      className="relative flex gap-1 rounded-xl bg-secondary p-1"
-    >
-      {options.map((opt) => {
-        const active = locale === opt.value
+    <div className="inline-flex flex-wrap gap-1 rounded-xl border border-border bg-secondary/50 p-1">
+      {options.map(({ value: optVal, label, icon: Icon }) => {
+        const active = value === optVal
         return (
           <button
-            key={opt.value}
+            key={optVal}
             type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={() => onChange(opt.value)}
+            onClick={() => onChange(optVal)}
             className={cn(
-              'relative min-w-[52px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vision/50',
-              active ? 'text-vision' : 'text-muted-foreground hover:text-foreground',
+              'flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+              active
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
             )}
           >
-            {active && (
-              <motion.span
-                layoutId="lang-active"
-                className="absolute inset-0 rounded-lg border border-vision/35 bg-card"
-                transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-              />
-            )}
-            <span className="relative z-10">{opt.label}</span>
+            {Icon && <Icon size={13} />}
+            {label}
           </button>
         )
       })}
@@ -967,112 +2136,11 @@ function LanguagePicker({
   )
 }
 
-function ThemePicker({
-  theme,
-  onChange,
-}: {
-  theme: Theme
-  onChange: (t: Theme) => void
-}) {
-  const { t } = useT()
-  const options: { value: Theme; label: string; icon: React.ReactNode }[] = [
-    { value: 'light', label: t('settings.themeLight'), icon: <Sun size={14} /> },
-    { value: 'dark', label: t('settings.themeDark'), icon: <Moon size={14} /> },
-    { value: 'system', label: t('settings.themeSystem'), icon: <Monitor size={14} /> },
-  ]
+function InfoLine({ label, value }: { label: string; value: string }) {
   return (
-    <div
-      role="radiogroup"
-      aria-label={t('settings.theme')}
-      className="relative flex w-full gap-1 rounded-xl bg-secondary p-1 sm:w-auto"
-    >
-      {options.map((opt) => {
-        const active = theme === opt.value
-        return (
-          <button
-            key={opt.value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            aria-label={opt.label}
-            onClick={() => onChange(opt.value)}
-            className={cn(
-              'relative flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors sm:flex-initial',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vision/50',
-              active ? 'text-vision' : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            {active && (
-              <motion.span
-                layoutId="theme-active"
-                className="absolute inset-0 rounded-lg border border-vision/35 bg-card"
-                transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-              />
-            )}
-            <span className="relative z-10 flex items-center gap-1.5">
-              {opt.icon}
-              <span>{opt.label}</span>
-            </span>
-          </button>
-        )
-      })}
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-mono text-foreground">{value}</span>
     </div>
   )
-}
-
-function extractServerList(parsed: unknown): ImportedServer[] {
-  if (Array.isArray(parsed)) return parsed as ImportedServer[]
-  if (parsed && typeof parsed === 'object') {
-    const obj = parsed as Record<string, unknown>
-    if (Array.isArray(obj.servers)) return obj.servers as ImportedServer[]
-    if (Array.isArray(obj.list)) return obj.list as ImportedServer[]
-  }
-  return []
-}
-
-function buildServer(srv: ImportedServer): VlessServer | null {
-  const S = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-  const name = S(srv.name)
-  const address = S(srv.address)
-  const uuid = S(srv.uuid) || S(srv.userId)
-  const portNum =
-    typeof srv.port === 'number'
-      ? srv.port
-      : typeof srv.port === 'string'
-        ? Number(srv.port)
-        : NaN
-  if (!name || !address || !uuid || !Number.isFinite(portNum) || portNum <= 0 || portNum > 65535) {
-    return null
-  }
-  return makeServer({
-    id: crypto.randomUUID(),
-    name,
-    address,
-    port: portNum,
-    uuid,
-    protocol: S(srv.protocol) || 'vless',
-    encryption: S(srv.encryption) || 'none',
-    network: S(srv.network) || 'tcp',
-    flow: S(srv.flow),
-    sni: S(srv.sni),
-    security: S(srv.security) || 'none',
-    ws_path: S(srv.ws_path),
-    ws_host: S(srv.ws_host),
-    grpc_service_name: S(srv.grpc_service_name),
-    reality_public_key: S(srv.reality_public_key),
-    reality_short_id: S(srv.reality_short_id),
-    tls_insecure: srv.tls_insecure === true,
-    alpn: S(srv.alpn),
-    utls_fingerprint: S(srv.utls_fingerprint) || 'chrome',
-    tuic_congestion_control: S(srv.tuic_congestion_control) || 'bbr',
-    tuic_udp_relay_mode: S(srv.tuic_udp_relay_mode) || 'native',
-    wg_private_key: S(srv.wg_private_key),
-    wg_public_key: S(srv.wg_public_key),
-    wg_preshared_key: S(srv.wg_preshared_key),
-    wg_local_address: S(srv.wg_local_address),
-    wg_reserved: S(srv.wg_reserved),
-    routing: S(srv.routing) || 'bypass-lan',
-    dns_servers: S(srv.dns_servers) || 'https://1.1.1.1/dns-query,1.1.1.1',
-    mtu: typeof srv.mtu === 'number' && srv.mtu >= 576 && srv.mtu <= 9000 ? srv.mtu : 1420,
-  })
 }

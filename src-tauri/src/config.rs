@@ -24,17 +24,139 @@ pub const DEFAULT_MTU: u16 = 1420;
 /// Default local mixed (SOCKS5 + HTTP) proxy port.
 pub const DEFAULT_MIXED_PORT: u16 = 2080;
 
-/// Remote sing-box binary rule-sets (SagerNet official repositories).
-const GEOIP_CN_URL: &str =
-    "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs";
-const GEOSITE_CN_URL: &str =
-    "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs";
-const GEOIP_RU_URL: &str =
-    "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs";
-const GEOSITE_RU_URL: &str =
-    "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs";
-const GEOSITE_ADS_URL: &str =
-    "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs";
+/// Remote sing-box binary rule-sets by GeoIP/Geosite source.
+fn geo_ruleset_urls(source: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+    match source {
+        "loyalsoldier" => (
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ru.srs",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ru.srs",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ads-all.srs",
+        ),
+        "runetfreedom" => (
+            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
+        ),
+        _ => (
+            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
+        ),
+    }
+}
+
+/// Normalize ANY uTLS fingerprint (including Xray/Happ variants like `hellofirefox_120`,
+/// `hello_chrome_120`, `chrome_auto`, `randomizednoalpn`) into a valid sing-box uTLS name.
+/// Returns `None` only when uTLS is explicitly disabled AND not required (e.g. non-REALITY TLS).
+pub fn normalize_utls_fingerprint(
+    server_fp: &str,
+    global_override: &str,
+    required: bool,
+) -> Option<String> {
+    let g = global_override.trim().to_lowercase();
+    let candidate = if !g.is_empty() && g != "auto" {
+        if g == "none" {
+            if required {
+                "chrome"
+            } else {
+                return None;
+            }
+        } else {
+            g.as_str()
+        }
+    } else {
+        let s = server_fp.trim();
+        if s.eq_ignore_ascii_case("none") {
+            if required {
+                "chrome"
+            } else {
+                return None;
+            }
+        } else {
+            s
+        }
+    };
+
+    let lc = candidate.to_lowercase();
+    let mapped = if lc.is_empty() {
+        "chrome"
+    } else if lc == "randomized" || lc.contains("randomized") {
+        "randomized"
+    } else if lc == "random" || lc.contains("random") {
+        "random"
+    } else if lc.contains("firefox") || lc.contains("ff") {
+        "firefox"
+    } else if lc.contains("safari") {
+        "safari"
+    } else if lc.contains("edge") {
+        "edge"
+    } else if lc.contains("ios") {
+        "ios"
+    } else if lc.contains("android") {
+        "android"
+    } else if lc.contains("360") {
+        "360"
+    } else if lc.contains("qq") {
+        "qq"
+    } else if lc.contains("chrome") || lc.contains("chromium") {
+        "chrome"
+    } else {
+        // Unknown fingerprint (e.g. custom Xray hello* string) -> safe sing-box fallback
+        "chrome"
+    };
+    Some(mapped.to_string())
+}
+
+/// Parse custom hosts lines (`127.0.0.1 foo.local bar.local` or `foo.local 127.0.0.1`).
+pub fn parse_custom_hosts(raw: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut map: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        if parts[0].parse::<IpAddr>().is_ok() {
+            let ip = parts[0].to_string();
+            for host in &parts[1..] {
+                let h = host.trim().to_lowercase();
+                if !h.is_empty() {
+                    let entry = map.entry(h).or_default();
+                    if !entry.contains(&ip) {
+                        entry.push(ip.clone());
+                    }
+                }
+            }
+        } else if parts[1].parse::<IpAddr>().is_ok() {
+            let h = parts[0].trim().to_lowercase();
+            let ip = parts[1].to_string();
+            if !h.is_empty() {
+                let entry = map.entry(h).or_default();
+                if !entry.contains(&ip) {
+                    entry.push(ip);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Parse comma/newline-separated list of app names / package IDs / SSIDs.
+pub fn parse_list_items(raw: &str) -> Vec<String> {
+    raw.split(|c| c == ',' || c == '\n' || c == ';' || c == '\r')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
 
 /// Protocol type for a server.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,31 +180,109 @@ impl Default for Protocol {
 /// Global application settings stored in SQLite (`app_settings` table).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
+    /// Core engine: `"sing-box"` | `"xray"` | `"mihomo"`
+    #[serde(default = "default_core_engine")]
+    pub core_engine: String,
     /// `"proxy"` (System Proxy, no admin required) | `"tun"` (full VPN interface)
     #[serde(default = "default_connection_mode")]
     pub connection_mode: String,
     /// Local mixed SOCKS5+HTTP proxy port (default 2080)
     #[serde(default = "default_mixed_port")]
     pub mixed_port: u16,
+    /// TUN stack: `"system"` | `"gvisor"` | `"mixed"`
+    #[serde(default = "default_tun_stack")]
+    pub tun_stack: String,
+    /// Auto-detect default network interface on Wi-Fi/LAN/LTE switch
+    #[serde(default = "default_true")]
+    pub auto_detect_interface: bool,
     /// Global default routing mode: `"bypass-lan"` | `"global"` | `"bypass-ru"` | `"bypass-cn"`
     #[serde(default = "default_routing_mode")]
     pub routing_mode: String,
-    /// Global DNS server list (comma-separated)
+    /// Legacy combined DNS server list (kept for backwards compatibility)
     #[serde(default = "default_dns_string")]
     pub dns_servers: String,
-    /// Block ads & trackers via SagerNet geosite-category-ads-all rule-set
+    /// Remote DNS (DoH/DoT/DoQ/UDP) routed through VPN
+    #[serde(default = "default_remote_dns")]
+    pub remote_dns: String,
+    /// Direct DNS (DoH/DoT/DoQ/UDP) for local/bypassed domains
+    #[serde(default = "default_direct_dns")]
+    pub direct_dns: String,
+    /// Bootstrap IP DNS to resolve DoH/DoT/DoQ hostnames
+    #[serde(default = "default_bootstrap_dns")]
+    pub bootstrap_dns: String,
+    /// Enable FakeIP virtual IP pool for instant DNS resolution
+    #[serde(default)]
+    pub fakeip_enabled: bool,
+    /// Intercept and hijack all system/app DNS queries
+    #[serde(default = "default_true")]
+    pub dns_hijack: bool,
+    /// Enable DNS response cache
+    #[serde(default = "default_true")]
+    pub dns_cache_enabled: bool,
+    /// Local hosts overrides (`IP domain`)
+    #[serde(default)]
+    pub custom_hosts: String,
+    /// Domain matching strategy: `"AsIs"` | `"IPIfNonMatch"` | `"IPOnDemand"`
+    #[serde(default = "default_domain_strategy")]
+    pub domain_strategy: String,
+    /// Preferred IP version: `"auto"` | `"prefer_ipv4"` | `"prefer_ipv6"` | `"ipv4_only"` | `"ipv6_only"`
+    #[serde(default = "default_ip_preference")]
+    pub ip_preference: String,
+    /// GeoIP / Geosite rule-set source: `"sagernet"` | `"loyalsoldier"` | `"runetfreedom"`
+    #[serde(default = "default_geo_source")]
+    pub geo_source: String,
+    /// Auto-update remote GeoIP/Geosite rule-sets
+    #[serde(default = "default_true")]
+    pub geo_auto_update: bool,
+    /// Block ads & trackers via geosite-ads rule-set
     #[serde(default)]
     pub ad_block: bool,
     /// Route IPv6 traffic through TUN / allow IPv6 DNS
     #[serde(default)]
     pub ipv6_enabled: bool,
-    /// Strict route in TUN mode (prevents direct fallback while sing-box runs)
+    /// Strict route in TUN mode (prevents direct fallback while core runs)
     #[serde(default = "default_true")]
     pub kill_switch: bool,
     /// Default TUN MTU
     #[serde(default = "default_mtu")]
     pub mtu: u16,
-    /// sing-box log level: `"debug"` | `"info"` | `"warn"` | `"error"`
+    /// Enable protocol sniffing
+    #[serde(default = "default_true")]
+    pub sniffing: bool,
+    /// Enable outbound multiplexing (Mux)
+    #[serde(default)]
+    pub mux_enabled: bool,
+    /// Mux protocol: `"h2mux"` | `"smux"` | `"yamux"`
+    #[serde(default = "default_mux_protocol")]
+    pub mux_protocol: String,
+    /// Mux max connections
+    #[serde(default = "default_mux_connections")]
+    pub mux_max_connections: u16,
+    /// Mux padding
+    #[serde(default = "default_true")]
+    pub mux_padding: bool,
+    /// Enable TLS fragmentation (anti-DPI)
+    #[serde(default)]
+    pub fragment_enabled: bool,
+    /// Fragment length range (for Xray, e.g. `"10-50"`)
+    #[serde(default = "default_fragment_length")]
+    pub fragment_length: String,
+    /// Fragment interval ms (for Xray, e.g. `"10-30"`)
+    #[serde(default = "default_fragment_interval")]
+    pub fragment_interval: String,
+    /// Global uTLS fingerprint override: `"auto"` | `"chrome"` | `"firefox"` | `"safari"` | `"edge"` | `"ios"` | `"android"` | `"randomized"` | `"random"` | `"none"`
+    #[serde(default = "default_global_utls")]
+    pub global_utls: String,
+    /// Global allow insecure TLS certificates
+    #[serde(default)]
+    pub global_allow_insecure: bool,
+    /// Per-app split tunneling mode: `"all"` | `"bypass"` | `"only"`
+    #[serde(default = "default_per_app_mode")]
+    pub per_app_mode: String,
+    /// Per-app list (process names on desktop, package IDs on Android)
+    #[serde(default)]
+    pub per_app_list: String,
+    /// Log level: `"debug"` | `"info"` | `"warn"` | `"error"`
     #[serde(default = "default_log_level")]
     pub log_level: String,
     /// Hide main window to system tray when clicking close
@@ -94,6 +294,9 @@ pub struct AppSettings {
     /// Automatically connect on app startup
     #[serde(default)]
     pub auto_connect: bool,
+    /// Automatically disconnect when the OS goes to sleep/suspend
+    #[serde(default)]
+    pub disconnect_on_sleep: bool,
     /// Automatically switch to a significantly faster / healthy server
     #[serde(default)]
     pub auto_switch: bool,
@@ -103,9 +306,85 @@ pub struct AppSettings {
     /// Latency ceiling (ms) above which failover triggers immediately
     #[serde(default = "default_auto_switch_threshold")]
     pub auto_switch_threshold_ms: u32,
-    /// Refresh subscriptions automatically on startup
+    /// Multi-server group strategy: `"manual"` | `"url-test"` | `"fallback"` | `"load-balance"`
+    #[serde(default = "default_group_strategy")]
+    pub group_strategy: String,
+    /// Refresh subscriptions automatically on startup & periodically
     #[serde(default = "default_true")]
     pub auto_update_subs: bool,
+    /// Subscription auto-refresh interval in hours (default 12)
+    #[serde(default = "default_sub_update_interval")]
+    pub sub_update_interval_hours: u32,
+    /// Notify user when subscriptions update
+    #[serde(default = "default_true")]
+    pub notify_on_sub_update: bool,
+    /// Send device HWID headers (`x-hwid`, `x-device-os`, ...) when fetching subscriptions
+    #[serde(default)]
+    pub send_hwid: bool,
+    /// Custom User-Agent for subscription HTTP requests
+    #[serde(default = "default_sub_user_agent")]
+    pub sub_user_agent: String,
+    /// Download subscriptions through the active VPN proxy
+    #[serde(default)]
+    pub sub_via_proxy: bool,
+    /// Regex filter to exclude junk/informational nodes from subscriptions
+    #[serde(default)]
+    pub sub_filter_regex: String,
+    /// Deduplicate identical nodes during subscription/bulk import
+    #[serde(default = "default_true")]
+    pub sub_deduplicate: bool,
+    /// Automatically ping all servers on startup
+    #[serde(default)]
+    pub ping_on_startup: bool,
+    /// Ping method: `"http"` (URL-Test 204) | `"tcp"` (TCP connect)
+    #[serde(default = "default_ping_method")]
+    pub ping_method: String,
+    /// Ping URL-test endpoint
+    #[serde(default = "default_ping_test_url")]
+    pub ping_test_url: String,
+    /// Ping timeout in ms
+    #[serde(default = "default_ping_timeout")]
+    pub ping_timeout_ms: u32,
+    /// Default server list sort: `"default"` | `"latency"` | `"name"` | `"protocol"`
+    #[serde(default = "default_sort")]
+    pub default_sort: String,
+    /// Wi-Fi automation: disconnect on trusted SSIDs, auto-connect on untrusted
+    #[serde(default)]
+    pub wifi_automation: bool,
+    /// Trusted Wi-Fi SSIDs (comma/newline separated)
+    #[serde(default)]
+    pub trusted_wifi_ssids: String,
+    /// Global hotkeys (desktop)
+    #[serde(default = "default_true")]
+    pub hotkeys_enabled: bool,
+    #[serde(default = "default_hotkey_toggle_vpn")]
+    pub hotkey_toggle_vpn: String,
+    #[serde(default = "default_hotkey_switch_routing")]
+    pub hotkey_switch_routing: String,
+    #[serde(default = "default_hotkey_toggle_mode")]
+    pub hotkey_toggle_mode: String,
+    /// WebDAV cloud sync
+    #[serde(default)]
+    pub webdav_url: String,
+    #[serde(default)]
+    pub webdav_username: String,
+    #[serde(default)]
+    pub webdav_password: String,
+    /// Appearance preferences (stored here so JSON/WebDAV backups preserve them!)
+    #[serde(default = "default_ui_font")]
+    pub ui_font: String,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: u16,
+    #[serde(default = "default_true")]
+    pub font_smoothing: bool,
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub compact_mode: bool,
+    #[serde(default)]
+    pub privacy_mode: bool,
     /// Custom bypass domains / CIDRs (newline or comma separated) -> direct
     #[serde(default)]
     pub custom_bypass_rules: String,
@@ -114,60 +393,122 @@ pub struct AppSettings {
     pub custom_proxy_rules: String,
 }
 
+fn default_core_engine() -> String { "sing-box".to_string() }
 fn default_connection_mode() -> String {
     #[cfg(target_os = "android")]
-    {
-        "tun".to_string()
-    }
+    { "tun".to_string() }
     #[cfg(not(target_os = "android"))]
-    {
-        "proxy".to_string()
-    }
+    { "proxy".to_string() }
 }
-fn default_mixed_port() -> u16 {
-    DEFAULT_MIXED_PORT
-}
-fn default_routing_mode() -> String {
-    "bypass-lan".to_string()
-}
-fn default_dns_string() -> String {
-    DEFAULT_DNS.to_string()
-}
-fn default_true() -> bool {
-    true
-}
-fn default_mtu() -> u16 {
-    DEFAULT_MTU
-}
-fn default_log_level() -> String {
-    "info".to_string()
-}
-fn default_auto_switch_interval() -> u32 {
-    60
-}
-fn default_auto_switch_threshold() -> u32 {
-    450
-}
+fn default_mixed_port() -> u16 { DEFAULT_MIXED_PORT }
+fn default_tun_stack() -> String { "system".to_string() }
+fn default_routing_mode() -> String { "bypass-lan".to_string() }
+fn default_dns_string() -> String { DEFAULT_DNS.to_string() }
+fn default_remote_dns() -> String { "https://1.1.1.1/dns-query".to_string() }
+fn default_direct_dns() -> String { "https://77.88.8.8/dns-query".to_string() }
+fn default_bootstrap_dns() -> String { "1.1.1.1".to_string() }
+fn default_domain_strategy() -> String { "IPIfNonMatch".to_string() }
+fn default_ip_preference() -> String { "prefer_ipv4".to_string() }
+fn default_geo_source() -> String { "sagernet".to_string() }
+fn default_true() -> bool { true }
+fn default_mtu() -> u16 { DEFAULT_MTU }
+fn default_mux_protocol() -> String { "h2mux".to_string() }
+fn default_mux_connections() -> u16 { 4 }
+fn default_fragment_length() -> String { "10-50".to_string() }
+fn default_fragment_interval() -> String { "10-30".to_string() }
+fn default_global_utls() -> String { "auto".to_string() }
+fn default_per_app_mode() -> String { "all".to_string() }
+fn default_log_level() -> String { "info".to_string() }
+fn default_auto_switch_interval() -> u32 { 60 }
+fn default_auto_switch_threshold() -> u32 { 450 }
+fn default_group_strategy() -> String { "manual".to_string() }
+fn default_sub_update_interval() -> u32 { 12 }
+fn default_sub_user_agent() -> String { "VisionVPN/3.0 v2rayNG/1.8.5".to_string() }
+fn default_ping_method() -> String { "http".to_string() }
+fn default_ping_test_url() -> String { "https://www.gstatic.com/generate_204".to_string() }
+fn default_ping_timeout() -> u32 { 3000 }
+fn default_sort() -> String { "default".to_string() }
+fn default_hotkey_toggle_vpn() -> String { "CmdOrCtrl+Alt+V".to_string() }
+fn default_hotkey_switch_routing() -> String { "CmdOrCtrl+Alt+R".to_string() }
+fn default_hotkey_toggle_mode() -> String { "CmdOrCtrl+Alt+P".to_string() }
+fn default_ui_font() -> String { "unbounded".to_string() }
+fn default_ui_scale() -> u16 { 100 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            core_engine: default_core_engine(),
             connection_mode: default_connection_mode(),
             mixed_port: default_mixed_port(),
+            tun_stack: default_tun_stack(),
+            auto_detect_interface: true,
             routing_mode: default_routing_mode(),
             dns_servers: default_dns_string(),
+            remote_dns: default_remote_dns(),
+            direct_dns: default_direct_dns(),
+            bootstrap_dns: default_bootstrap_dns(),
+            fakeip_enabled: false,
+            dns_hijack: true,
+            dns_cache_enabled: true,
+            custom_hosts: String::new(),
+            domain_strategy: default_domain_strategy(),
+            ip_preference: default_ip_preference(),
+            geo_source: default_geo_source(),
+            geo_auto_update: true,
             ad_block: false,
             ipv6_enabled: false,
             kill_switch: true,
             mtu: DEFAULT_MTU,
+            sniffing: true,
+            mux_enabled: false,
+            mux_protocol: default_mux_protocol(),
+            mux_max_connections: default_mux_connections(),
+            mux_padding: true,
+            fragment_enabled: false,
+            fragment_length: default_fragment_length(),
+            fragment_interval: default_fragment_interval(),
+            global_utls: default_global_utls(),
+            global_allow_insecure: false,
+            per_app_mode: default_per_app_mode(),
+            per_app_list: String::new(),
             log_level: default_log_level(),
             minimize_to_tray: true,
             start_minimized: false,
             auto_connect: false,
+            disconnect_on_sleep: false,
             auto_switch: false,
             auto_switch_interval_sec: default_auto_switch_interval(),
             auto_switch_threshold_ms: default_auto_switch_threshold(),
+            group_strategy: default_group_strategy(),
             auto_update_subs: true,
+            sub_update_interval_hours: default_sub_update_interval(),
+            notify_on_sub_update: true,
+            send_hwid: false,
+            sub_user_agent: default_sub_user_agent(),
+            sub_via_proxy: false,
+            sub_filter_regex: String::new(),
+            sub_deduplicate: true,
+            ping_on_startup: false,
+            ping_method: default_ping_method(),
+            ping_test_url: default_ping_test_url(),
+            ping_timeout_ms: default_ping_timeout(),
+            default_sort: default_sort(),
+            wifi_automation: false,
+            trusted_wifi_ssids: String::new(),
+            hotkeys_enabled: true,
+            hotkey_toggle_vpn: default_hotkey_toggle_vpn(),
+            hotkey_switch_routing: default_hotkey_switch_routing(),
+            hotkey_toggle_mode: default_hotkey_toggle_mode(),
+            webdav_url: String::new(),
+            webdav_username: String::new(),
+            webdav_password: String::new(),
+            ui_font: default_ui_font(),
+            ui_scale: default_ui_scale(),
+            font_smoothing: true,
+            hardware_acceleration: true,
+            reduce_motion: false,
+            compact_mode: false,
+            privacy_mode: false,
             custom_bypass_rules: String::new(),
             custom_proxy_rules: String::new(),
         }
@@ -176,6 +517,11 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn normalize(&mut self) {
+        self.core_engine = match self.core_engine.trim().to_lowercase().as_str() {
+            "xray" | "xray-core" => "xray".to_string(),
+            "mihomo" | "clash" | "clash-meta" => "mihomo".to_string(),
+            _ => "sing-box".to_string(),
+        };
         self.connection_mode = match self.connection_mode.trim().to_lowercase().as_str() {
             "tun" => "tun".to_string(),
             _ => "proxy".to_string(),
@@ -183,6 +529,11 @@ impl AppSettings {
         if self.mixed_port < 1024 {
             self.mixed_port = DEFAULT_MIXED_PORT;
         }
+        self.tun_stack = match self.tun_stack.trim().to_lowercase().as_str() {
+            "gvisor" => "gvisor".to_string(),
+            "mixed" => "mixed".to_string(),
+            _ => "system".to_string(),
+        };
         self.routing_mode = match self.routing_mode.trim().to_lowercase().as_str() {
             "global" => "global".to_string(),
             "bypass-ru" => "bypass-ru".to_string(),
@@ -192,6 +543,54 @@ impl AppSettings {
         if !(576..=9000).contains(&self.mtu) {
             self.mtu = DEFAULT_MTU;
         }
+        self.domain_strategy = match self.domain_strategy.trim() {
+            "AsIs" => "AsIs".to_string(),
+            "IPOnDemand" => "IPOnDemand".to_string(),
+            _ => "IPIfNonMatch".to_string(),
+        };
+        self.ip_preference = match self.ip_preference.trim().to_lowercase().as_str() {
+            "auto" => "auto".to_string(),
+            "prefer_ipv6" => "prefer_ipv6".to_string(),
+            "ipv4_only" => "ipv4_only".to_string(),
+            "ipv6_only" => "ipv6_only".to_string(),
+            _ => "prefer_ipv4".to_string(),
+        };
+        self.geo_source = match self.geo_source.trim().to_lowercase().as_str() {
+            "loyalsoldier" | "metacubex" => "loyalsoldier".to_string(),
+            "runetfreedom" => "runetfreedom".to_string(),
+            _ => "sagernet".to_string(),
+        };
+        self.mux_protocol = match self.mux_protocol.trim().to_lowercase().as_str() {
+            "smux" => "smux".to_string(),
+            "yamux" => "yamux".to_string(),
+            _ => "h2mux".to_string(),
+        };
+        self.mux_max_connections = self.mux_max_connections.clamp(1, 32);
+        self.per_app_mode = match self.per_app_mode.trim().to_lowercase().as_str() {
+            "bypass" => "bypass".to_string(),
+            "only" => "only".to_string(),
+            _ => "all".to_string(),
+        };
+        self.group_strategy = match self.group_strategy.trim().to_lowercase().as_str() {
+            "url-test" => "url-test".to_string(),
+            "fallback" => "fallback".to_string(),
+            "load-balance" => "load-balance".to_string(),
+            _ => "manual".to_string(),
+        };
+        self.ping_method = match self.ping_method.trim().to_lowercase().as_str() {
+            "tcp" => "tcp".to_string(),
+            _ => "http".to_string(),
+        };
+        self.ping_timeout_ms = self.ping_timeout_ms.clamp(500, 15000);
+        if self.ping_test_url.trim().is_empty() {
+            self.ping_test_url = default_ping_test_url();
+        }
+        self.default_sort = match self.default_sort.trim().to_lowercase().as_str() {
+            "latency" => "latency".to_string(),
+            "name" => "name".to_string(),
+            "protocol" => "protocol".to_string(),
+            _ => "default".to_string(),
+        };
         self.log_level = match self.log_level.trim().to_lowercase().as_str() {
             "debug" => "debug".to_string(),
             "warn" => "warn".to_string(),
@@ -204,25 +603,49 @@ impl AppSettings {
         if self.auto_switch_threshold_ms < 50 {
             self.auto_switch_threshold_ms = 50;
         }
+        if self.sub_update_interval_hours < 1 {
+            self.sub_update_interval_hours = 1;
+        }
+        if self.sub_user_agent.trim().is_empty() {
+            self.sub_user_agent = default_sub_user_agent();
+        }
         if self.dns_servers.trim().is_empty() {
             self.dns_servers = DEFAULT_DNS.to_string();
         }
+        if self.remote_dns.trim().is_empty() {
+            self.remote_dns = default_remote_dns();
+        }
+        if self.direct_dns.trim().is_empty() {
+            self.direct_dns = default_direct_dns();
+        }
+        if self.bootstrap_dns.trim().is_empty() {
+            self.bootstrap_dns = default_bootstrap_dns();
+        }
+        self.ui_font = match self.ui_font.trim().to_lowercase().as_str() {
+            "drabina" => "drabina".to_string(),
+            "system" => "system".to_string(),
+            "mono" => "mono".to_string(),
+            _ => "unbounded".to_string(),
+        };
+        self.ui_scale = self.ui_scale.clamp(85, 120);
     }
 }
 
-/// Runtime options passed into `generate_singbox_config_with_options`.
+/// Runtime options passed into config generators.
 #[derive(Debug, Clone)]
 pub struct GenerateOptions {
     pub settings: AppSettings,
     /// Optional Clash API bind address (`127.0.0.1:<port>`) + bearer secret.
     pub clash_api: Option<(String, String)>,
-    /// Absolute path for sing-box `cache.db` (needed for remote rule-sets).
+    /// Absolute path for sing-box `cache.db` (needed for remote rule-sets & FakeIP).
     pub cache_db_path: Option<String>,
     /// On Android, sing-box runs a local mixed inbound WITHOUT `set_system_proxy`
     /// because `hev-socks5-tunnel` feeds the Android VpnService TUN into it.
     pub android_tun_bridge: bool,
     /// Optional per-server kill-switch override.
     pub kill_switch_override: Option<bool>,
+    /// Extra servers for multi-server `url-test` / `fallback` / `load-balance` groups.
+    pub extra_servers: Vec<VlessServer>,
 }
 
 impl Default for GenerateOptions {
@@ -233,6 +656,7 @@ impl Default for GenerateOptions {
             cache_db_path: None,
             android_tun_bridge: false,
             kill_switch_override: None,
+            extra_servers: Vec::new(),
         }
     }
 }
@@ -636,6 +1060,253 @@ pub fn generate_singbox_config(server: &VlessServer) -> Result<Value, String> {
     generate_singbox_config_with_options(server, &opts)
 }
 
+/// Build a single sing-box 1.12+ DNS server object from a URI (`https://`, `tls://`, `quic://`, `udp://` or IP).
+fn build_dns_server_entry(
+    entry: &str,
+    tag: &str,
+    detour: Option<&str>,
+    bootstrap_tag: Option<&str>,
+) -> Value {
+    let trimmed = entry.trim();
+    if trimmed.starts_with("https://") {
+        let (host, port, path) = match url::Url::parse(trimmed) {
+            Ok(u) => (
+                u.host_str().unwrap_or("1.1.1.1").to_string(),
+                u.port_or_known_default().unwrap_or(443),
+                u.path().to_string(),
+            ),
+            Err(_) => {
+                let raw = trimmed.trim_start_matches("https://");
+                let (h, p) = split_host_port(raw.split('/').next().unwrap_or(raw), 443);
+                (h, p, "/dns-query".to_string())
+            }
+        };
+        let mut obj = json!({
+            "type": "https",
+            "tag": tag,
+            "server": host,
+            "server_port": port
+        });
+        if path != "/" && !path.is_empty() {
+            obj["path"] = json!(path);
+        }
+        if let Some(d) = detour {
+            obj["detour"] = json!(d);
+        }
+        if !is_ip_literal(&host) {
+            if let Some(bt) = bootstrap_tag {
+                obj["domain_resolver"] = json!(bt);
+            }
+        }
+        obj
+    } else if let Some(rest) = trimmed.strip_prefix("tls://") {
+        let (host, port) = split_host_port(rest.split('/').next().unwrap_or(rest), 853);
+        let mut obj = json!({
+            "type": "tls",
+            "tag": tag,
+            "server": host,
+            "server_port": port
+        });
+        if let Some(d) = detour {
+            obj["detour"] = json!(d);
+        }
+        if !is_ip_literal(&host) {
+            if let Some(bt) = bootstrap_tag {
+                obj["domain_resolver"] = json!(bt);
+            }
+        }
+        obj
+    } else if let Some(rest) = trimmed.strip_prefix("quic://") {
+        let (host, port) = split_host_port(rest.split('/').next().unwrap_or(rest), 853);
+        let mut obj = json!({
+            "type": "quic",
+            "tag": tag,
+            "server": host,
+            "server_port": port
+        });
+        if let Some(d) = detour {
+            obj["detour"] = json!(d);
+        }
+        if !is_ip_literal(&host) {
+            if let Some(bt) = bootstrap_tag {
+                obj["domain_resolver"] = json!(bt);
+            }
+        }
+        obj
+    } else {
+        let clean = trimmed.strip_prefix("udp://").unwrap_or(trimmed);
+        let (host, port) = split_host_port(clean, 53);
+        let mut obj = json!({
+            "type": "udp",
+            "tag": tag,
+            "server": host
+        });
+        if port != 53 {
+            obj["server_port"] = json!(port);
+        }
+        if let Some(d) = detour {
+            obj["detour"] = json!(d);
+        }
+        if !is_ip_literal(&host) {
+            if let Some(bt) = bootstrap_tag {
+                obj["domain_resolver"] = json!(bt);
+            }
+        }
+        obj
+    }
+}
+
+/// Build sing-box `dns` block with split Remote / Direct / Bootstrap DNS,
+/// optional FakeIP pool, local Hosts overrides, and DNS cache control.
+fn build_dns_block(
+    server: &VlessServer,
+    settings: &AppSettings,
+    effective_routing: &str,
+    bypass_domains: &[String],
+) -> (Value, String) {
+    let mut dns_servers: Vec<Value> = Vec::new();
+    let mut dns_rules: Vec<Value> = Vec::new();
+
+    // 1. Bootstrap DNS (IP-based UDP resolver for resolving DoH/DoT/DoQ hostnames & proxy server domain)
+    let bootstrap_raw = settings.bootstrap_dns.trim();
+    let (b_host, b_port) = split_host_port(
+        bootstrap_raw.strip_prefix("udp://").unwrap_or(bootstrap_raw),
+        53,
+    );
+    let bootstrap_ip = if is_ip_literal(&b_host) {
+        b_host
+    } else {
+        "1.1.1.1".to_string()
+    };
+    let bootstrap_tag = "local-dns-0".to_string();
+    let mut boot_obj = json!({
+        "type": "udp",
+        "tag": bootstrap_tag,
+        "server": bootstrap_ip
+    });
+    if b_port != 53 {
+        boot_obj["server_port"] = json!(b_port);
+    }
+    dns_servers.push(boot_obj);
+
+    // 2. Remote DNS (routed via proxy-out; supports DoH/DoT/DoQ/UDP)
+    let remote_source = if !server.dns_servers.trim().is_empty() && server.dns_servers != DEFAULT_DNS {
+        server
+            .dns_servers
+            .split(',')
+            .next()
+            .unwrap_or(&settings.remote_dns)
+            .trim()
+            .to_string()
+    } else {
+        settings.remote_dns.trim().to_string()
+    };
+    let remote_tag = "remote-dns".to_string();
+    dns_servers.push(build_dns_server_entry(
+        if remote_source.is_empty() {
+            "https://1.1.1.1/dns-query"
+        } else {
+            &remote_source
+        },
+        &remote_tag,
+        Some("proxy-out"),
+        Some(&bootstrap_tag),
+    ));
+
+    // 3. Direct DNS (for bypassed/local domains so banks/local sites resolve locally)
+    let direct_source = settings.direct_dns.trim();
+    let direct_tag = "direct-dns".to_string();
+    dns_servers.push(build_dns_server_entry(
+        if direct_source.is_empty() {
+            "https://77.88.8.8/dns-query"
+        } else {
+            direct_source
+        },
+        &direct_tag,
+        None,
+        Some(&bootstrap_tag),
+    ));
+
+    // 4. Local Hosts overrides (sing-box 1.12+ `type: "hosts"` DNS server)
+    let hosts_map = parse_custom_hosts(&settings.custom_hosts);
+    if !hosts_map.is_empty() {
+        let host_domains: Vec<String> = hosts_map.keys().cloned().collect();
+        dns_servers.push(json!({
+            "type": "hosts",
+            "tag": "dns-hosts",
+            "predefined": hosts_map
+        }));
+        dns_rules.push(json!({
+            "domain": host_domains,
+            "server": "dns-hosts"
+        }));
+    }
+
+    // 5. Route local / bypassed domains to Direct DNS
+    if !bypass_domains.is_empty() {
+        dns_rules.push(json!({
+            "domain_suffix": bypass_domains,
+            "server": direct_tag
+        }));
+    }
+    if effective_routing == "bypass-ru" {
+        dns_rules.push(json!({
+            "rule_set": ["geosite-ru"],
+            "server": direct_tag
+        }));
+    } else if effective_routing == "bypass-cn" {
+        dns_rules.push(json!({
+            "rule_set": ["geosite-cn"],
+            "server": direct_tag
+        }));
+    }
+
+    // 6. Optional FakeIP pool (fast DNS response without proxy RTT)
+    if settings.fakeip_enabled {
+        let mut fakeip = json!({
+            "type": "fakeip",
+            "tag": "dns-fakeip",
+            "inet4_range": "198.18.0.0/15"
+        });
+        if settings.ipv6_enabled {
+            fakeip["inet6_range"] = json!("fc00::/18");
+        }
+        dns_servers.push(fakeip);
+        dns_rules.push(json!({
+            "query_type": if settings.ipv6_enabled { json!(["A", "AAAA"]) } else { json!(["A"]) },
+            "server": "dns-fakeip"
+        }));
+    }
+
+    let mut dns_block = json!({
+        "servers": dns_servers,
+        "final": remote_tag,
+    });
+    if !dns_rules.is_empty() {
+        dns_block["rules"] = json!(dns_rules);
+    }
+    if !settings.dns_cache_enabled {
+        dns_block["disable_cache"] = json!(true);
+    }
+
+    let strategy = if !settings.ipv6_enabled {
+        Some("ipv4_only")
+    } else {
+        match settings.ip_preference.as_str() {
+            "prefer_ipv4" => Some("prefer_ipv4"),
+            "prefer_ipv6" => Some("prefer_ipv6"),
+            "ipv4_only" => Some("ipv4_only"),
+            "ipv6_only" => Some("ipv6_only"),
+            _ => None,
+        }
+    };
+    if let Some(st) = strategy {
+        dns_block["strategy"] = json!(st);
+    }
+
+    (dns_block, bootstrap_tag)
+}
+
 /// Generate a complete, validated sing-box 1.12–1.14+ JSON config.
 pub fn generate_singbox_config_with_options(
     server: &VlessServer,
@@ -654,157 +1325,16 @@ pub fn generate_singbox_config_with_options(
         settings.routing_mode.clone()
     };
 
-    let effective_dns = if !s.dns_servers.trim().is_empty() && s.dns_servers != DEFAULT_DNS {
-        s.dns_servers.clone()
-    } else {
-        settings.dns_servers.clone()
-    };
-
     let effective_mtu = if (576..=9000).contains(&s.mtu) && s.mtu != DEFAULT_MTU {
         s.mtu
     } else {
         settings.mtu
     };
 
-    // --- DNS servers (sing-box 1.12+ format) ---
-    let mut dns_servers: Vec<Value> = Vec::new();
-    let mut remote_tag: Option<String> = None;
-    let mut local_tag: Option<String> = None;
-    let mut pending_domain_resolvers: Vec<usize> = Vec::new();
-
-    let entries: Vec<String> = if effective_dns.trim().is_empty() {
-        vec!["https://1.1.1.1/dns-query".to_string(), "1.1.1.1".to_string()]
-    } else {
-        effective_dns
-            .split(',')
-            .map(|e| e.trim().to_string())
-            .filter(|e| !e.is_empty())
-            .collect()
-    };
-
-    for entry in &entries {
-        if entry.starts_with("https://") {
-            let (host, port, path) = match url::Url::parse(entry) {
-                Ok(u) => (
-                    u.host_str().unwrap_or("1.1.1.1").to_string(),
-                    u.port_or_known_default().unwrap_or(443),
-                    u.path().to_string(),
-                ),
-                Err(_) => {
-                    let raw = entry.trim_start_matches("https://");
-                    let (h, p) = split_host_port(raw.split('/').next().unwrap_or(raw), 443);
-                    (h, p, "/".to_string())
-                }
-            };
-            let idx = dns_servers
-                .iter()
-                .filter(|d| d["tag"].as_str().is_some_and(|t| t.starts_with("remote-dns")))
-                .count();
-            let tag = format!("remote-dns-{}", idx);
-            let mut obj = json!({
-                "type": "https",
-                "tag": tag.clone(),
-                "server": host,
-                "server_port": port,
-                "detour": "proxy-out"
-            });
-            if path != "/" && !path.is_empty() {
-                obj["path"] = json!(path);
-            }
-            if !is_ip_literal(&host) {
-                pending_domain_resolvers.push(dns_servers.len());
-            }
-            if remote_tag.is_none() {
-                remote_tag = Some(tag);
-            }
-            dns_servers.push(obj);
-        } else if let Some(rest) = entry.strip_prefix("tls://") {
-            let (host, port) = split_host_port(rest, 853);
-            let idx = dns_servers
-                .iter()
-                .filter(|d| d["tag"].as_str().is_some_and(|t| t.starts_with("remote-dns")))
-                .count();
-            let tag = format!("remote-dns-{}", idx);
-            let obj = json!({
-                "type": "tls",
-                "tag": tag.clone(),
-                "server": host,
-                "server_port": port,
-                "detour": "proxy-out"
-            });
-            if !is_ip_literal(&host) {
-                pending_domain_resolvers.push(dns_servers.len());
-            }
-            if remote_tag.is_none() {
-                remote_tag = Some(tag);
-            }
-            dns_servers.push(obj);
-        } else {
-            let (host, port) = split_host_port(entry, 53);
-            let idx = dns_servers
-                .iter()
-                .filter(|d| d["tag"].as_str().is_some_and(|t| t.starts_with("local-dns")))
-                .count();
-            let tag = format!("local-dns-{}", idx);
-            if local_tag.is_none() && is_ip_literal(&host) {
-                local_tag = Some(tag.clone());
-            }
-            let mut obj = json!({
-                "type": "udp",
-                "tag": tag,
-                "server": host
-            });
-            if port != 53 {
-                obj["server_port"] = json!(port);
-            }
-            dns_servers.push(obj);
-        }
-    }
-
-    let remote_tag = match remote_tag {
-        Some(t) => t,
-        None => {
-            dns_servers.push(json!({
-                "type": "https",
-                "tag": "remote-dns-0",
-                "server": "1.1.1.1",
-                "server_port": 443,
-                "path": "/dns-query",
-                "detour": "proxy-out"
-            }));
-            "remote-dns-0".to_string()
-        }
-    };
-    let local_tag = match local_tag {
-        Some(t) => t,
-        None => {
-            let idx = dns_servers
-                .iter()
-                .filter(|d| d["tag"].as_str().is_some_and(|t| t.starts_with("local-dns")))
-                .count();
-            let tag = format!("local-dns-{}", idx);
-            dns_servers.push(json!({
-                "type": "udp",
-                "tag": tag.clone(),
-                "server": "1.1.1.1"
-            }));
-            tag
-        }
-    };
-
-    // sing-box 1.12+: any DNS server whose `server` is a domain name needs
-    // `domain_resolver` pointing to an IP-based resolver.
-    for idx in pending_domain_resolvers {
-        dns_servers[idx]["domain_resolver"] = json!(local_tag);
-    }
-
-    let mut dns_block = json!({
-        "servers": dns_servers,
-        "final": remote_tag,
-    });
-    if !settings.ipv6_enabled {
-        dns_block["strategy"] = json!("ipv4_only");
-    }
+    let (bypass_domains, bypass_cidrs) = parse_custom_rules(&settings.custom_bypass_rules);
+    let (proxy_domains, proxy_cidrs) = parse_custom_rules(&settings.custom_proxy_rules);
+    let (dns_block, local_tag) =
+        build_dns_block(&s, &settings, &effective_routing, &bypass_domains);
 
     // --- Inbounds ---
     let mut inbounds: Vec<Value> = Vec::new();
@@ -832,7 +1362,7 @@ pub fn generate_singbox_config_with_options(
             "mtu": effective_mtu,
             "auto_route": true,
             "strict_route": kill_switch,
-            "stack": "system"
+            "stack": settings.tun_stack
         }));
         // Also expose local SOCKS5/HTTP proxy alongside TUN for apps/CLI tools.
         inbounds.push(json!({
@@ -857,19 +1387,88 @@ pub fn generate_singbox_config_with_options(
     let mut outbounds: Vec<Value> = Vec::new();
     let mut endpoints: Vec<Value> = Vec::new();
 
-    if s.protocol() == Protocol::Wireguard {
+    let use_urltest_group = matches!(
+        settings.group_strategy.as_str(),
+        "url-test" | "fallback" | "load-balance"
+    ) && !opts.extra_servers.is_empty()
+        && s.protocol() != Protocol::Wireguard;
+
+    if use_urltest_group {
+        let mut group_tags: Vec<String> = Vec::new();
+        let primary_tag = "node-0".to_string();
+        let mut primary_out = generate_outbound(&s, &settings);
+        primary_out["tag"] = json!(primary_tag);
+        outbounds.push(primary_out);
+        group_tags.push(primary_tag);
+
+        for (idx, extra) in opts.extra_servers.iter().take(15).enumerate() {
+            if extra.id == s.id || extra.protocol() == Protocol::Wireguard {
+                continue;
+            }
+            let mut ex = extra.clone();
+            ex.normalize();
+            if ex.validate().is_ok() {
+                let tag = format!("node-{}", idx + 1);
+                let mut ex_out = generate_outbound(&ex, &settings);
+                ex_out["tag"] = json!(tag);
+                outbounds.push(ex_out);
+                group_tags.push(tag);
+            }
+        }
+
+        if group_tags.len() >= 2 {
+            let interval_str = format!("{}s", settings.auto_switch_interval_sec.max(30));
+            outbounds.insert(
+                0,
+                json!({
+                    "type": "urltest",
+                    "tag": "proxy-out",
+                    "outbounds": group_tags,
+                    "url": settings.ping_test_url,
+                    "interval": interval_str,
+                    "tolerance": 50
+                }),
+            );
+        } else {
+            outbounds[0]["tag"] = json!("proxy-out");
+        }
+        outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+    } else if s.protocol() == Protocol::Wireguard {
         endpoints.push(generate_wireguard_endpoint(&s, effective_mtu));
         outbounds.push(json!({ "type": "direct", "tag": "direct" }));
     } else {
-        outbounds.push(generate_outbound(&s));
+        outbounds.push(generate_outbound(&s, &settings));
         outbounds.push(json!({ "type": "direct", "tag": "direct" }));
     }
 
     // --- Routing rules + remote rule-sets ---
-    let mut route_rules = vec![
-        json!({ "action": "sniff" }),
-        json!({ "protocol": "dns", "action": "hijack-dns" }),
-    ];
+    let (geoip_cn_url, geosite_cn_url, geoip_ru_url, geosite_ru_url, geosite_ads_url) =
+        geo_ruleset_urls(&settings.geo_source);
+    let make_ruleset = |tag: &str, url: &str| {
+        let mut rs = json!({
+            "tag": tag,
+            "type": "remote",
+            "format": "binary",
+            "url": url,
+            "download_detour": "proxy-out"
+        });
+        if settings.geo_auto_update {
+            rs["update_interval"] = json!("24h");
+        }
+        rs
+    };
+
+    let mut route_rules: Vec<Value> = Vec::new();
+    if settings.sniffing {
+        route_rules.push(json!({ "action": "sniff", "timeout": "300ms" }));
+    }
+    if settings.dns_hijack {
+        route_rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
+    }
+    if settings.domain_strategy == "IPOnDemand" {
+        route_rules.push(json!({ "action": "resolve" }));
+    }
+
     let mut rule_sets: Vec<Value> = Vec::new();
 
     // 1. Optional Ad & Tracker blocking
@@ -878,17 +1477,30 @@ pub fn generate_singbox_config_with_options(
             "rule_set": ["geosite-ads"],
             "action": "reject"
         }));
-        rule_sets.push(json!({
-            "tag": "geosite-ads",
-            "type": "remote",
-            "format": "binary",
-            "url": GEOSITE_ADS_URL,
-            "download_detour": "proxy-out"
-        }));
+        rule_sets.push(make_ruleset("geosite-ads", geosite_ads_url));
     }
 
-    // 2. Custom user bypass rules (direct)
-    let (bypass_domains, bypass_cidrs) = parse_custom_rules(&settings.custom_bypass_rules);
+    // 2. Per-app split tunneling (desktop TUN `process_name` rules)
+    let per_apps = parse_list_items(&settings.per_app_list);
+    let mut final_outbound = "proxy-out";
+    if !opts.android_tun_bridge && !per_apps.is_empty() {
+        if settings.per_app_mode == "bypass" {
+            route_rules.push(json!({
+                "process_name": per_apps,
+                "action": "route",
+                "outbound": "direct"
+            }));
+        } else if settings.per_app_mode == "only" {
+            route_rules.push(json!({
+                "process_name": per_apps,
+                "action": "route",
+                "outbound": "proxy-out"
+            }));
+            final_outbound = "direct";
+        }
+    }
+
+    // 3. Custom user bypass rules (direct)
     if !bypass_domains.is_empty() {
         route_rules.push(json!({
             "domain_suffix": bypass_domains,
@@ -904,8 +1516,7 @@ pub fn generate_singbox_config_with_options(
         }));
     }
 
-    // 3. Custom user force-proxy rules (proxy-out)
-    let (proxy_domains, proxy_cidrs) = parse_custom_rules(&settings.custom_proxy_rules);
+    // 4. Custom user force-proxy rules (proxy-out)
     if !proxy_domains.is_empty() {
         route_rules.push(json!({
             "domain_suffix": proxy_domains,
@@ -921,51 +1532,35 @@ pub fn generate_singbox_config_with_options(
         }));
     }
 
-    // 4. Built-in routing mode
+    // 5. Built-in routing mode
     match effective_routing.as_str() {
         "global" => {}
         "bypass-ru" => {
             route_rules.push(json!({ "ip_is_private": true, "action": "route", "outbound": "direct" }));
+            let mut ru_sets = vec!["geosite-ru"];
+            if settings.domain_strategy != "AsIs" {
+                ru_sets.insert(0, "geoip-ru");
+                rule_sets.push(make_ruleset("geoip-ru", geoip_ru_url));
+            }
+            rule_sets.push(make_ruleset("geosite-ru", geosite_ru_url));
             route_rules.push(json!({
-                "rule_set": ["geoip-ru", "geosite-ru"],
+                "rule_set": ru_sets,
                 "action": "route",
                 "outbound": "direct"
-            }));
-            rule_sets.push(json!({
-                "tag": "geoip-ru",
-                "type": "remote",
-                "format": "binary",
-                "url": GEOIP_RU_URL,
-                "download_detour": "proxy-out"
-            }));
-            rule_sets.push(json!({
-                "tag": "geosite-ru",
-                "type": "remote",
-                "format": "binary",
-                "url": GEOSITE_RU_URL,
-                "download_detour": "proxy-out"
             }));
         }
         "bypass-cn" => {
             route_rules.push(json!({ "ip_is_private": true, "action": "route", "outbound": "direct" }));
+            let mut cn_sets = vec!["geosite-cn"];
+            if settings.domain_strategy != "AsIs" {
+                cn_sets.insert(0, "geoip-cn");
+                rule_sets.push(make_ruleset("geoip-cn", geoip_cn_url));
+            }
+            rule_sets.push(make_ruleset("geosite-cn", geosite_cn_url));
             route_rules.push(json!({
-                "rule_set": ["geoip-cn", "geosite-cn"],
+                "rule_set": cn_sets,
                 "action": "route",
                 "outbound": "direct"
-            }));
-            rule_sets.push(json!({
-                "tag": "geoip-cn",
-                "type": "remote",
-                "format": "binary",
-                "url": GEOIP_CN_URL,
-                "download_detour": "proxy-out"
-            }));
-            rule_sets.push(json!({
-                "tag": "geosite-cn",
-                "type": "remote",
-                "format": "binary",
-                "url": GEOSITE_CN_URL,
-                "download_detour": "proxy-out"
             }));
         }
         _ => {
@@ -973,11 +1568,19 @@ pub fn generate_singbox_config_with_options(
         }
     }
 
+    let default_resolver = if !settings.ipv6_enabled {
+        json!({ "server": local_tag, "strategy": "ipv4_only" })
+    } else if settings.ip_preference != "auto" {
+        json!({ "server": local_tag, "strategy": settings.ip_preference })
+    } else {
+        json!(local_tag)
+    };
+
     let mut route_block = json!({
         "rules": route_rules,
-        "final": "proxy-out",
-        "auto_detect_interface": true,
-        "default_domain_resolver": local_tag
+        "final": final_outbound,
+        "auto_detect_interface": settings.auto_detect_interface,
+        "default_domain_resolver": default_resolver
     });
     if !rule_sets.is_empty() {
         route_block["rule_set"] = json!(rule_sets);
@@ -997,10 +1600,13 @@ pub fn generate_singbox_config_with_options(
 
     // --- Experimental: cache_file + Clash API ---
     let mut experimental = serde_json::Map::new();
-    if !rule_sets.is_empty() || opts.cache_db_path.is_some() {
+    if !rule_sets.is_empty() || opts.cache_db_path.is_some() || settings.fakeip_enabled {
         let mut cache_file = json!({ "enabled": true });
         if let Some(path) = &opts.cache_db_path {
             cache_file["path"] = json!(path);
+        }
+        if settings.fakeip_enabled {
+            cache_file["store_fakeip"] = json!(true);
         }
         experimental.insert("cache_file".to_string(), cache_file);
     }
@@ -1021,17 +1627,36 @@ pub fn generate_singbox_config_with_options(
 }
 
 /// Generate the proxy outbound JSON for non-WireGuard protocols.
-fn generate_outbound(server: &VlessServer) -> Value {
+fn generate_outbound(server: &VlessServer, settings: &AppSettings) -> Value {
     let mut out = match server.protocol() {
-        Protocol::Vless => generate_vless_outbound(server),
-        Protocol::Vmess => generate_vmess_outbound(server),
+        Protocol::Vless => generate_vless_outbound(server, settings),
+        Protocol::Vmess => generate_vmess_outbound(server, settings),
         Protocol::Shadowsocks => generate_ss_outbound(server),
-        Protocol::Trojan => generate_trojan_outbound(server),
-        Protocol::Hysteria2 => generate_hysteria2_outbound(server),
-        Protocol::Tuic => generate_tuic_outbound(server),
+        Protocol::Trojan => generate_trojan_outbound(server, settings),
+        Protocol::Hysteria2 => generate_hysteria2_outbound(server, settings),
+        Protocol::Tuic => generate_tuic_outbound(server, settings),
         Protocol::Wireguard => unreachable!("WireGuard is generated as an endpoint"),
     };
     out["tag"] = json!("proxy-out");
+
+    // Multiplexing (Mux) for compatible protocols (never with XTLS-Vision flow or QUIC protocols)
+    if settings.mux_enabled {
+        let mux_ok = match server.protocol() {
+            Protocol::Vless => server.flow.trim().is_empty(),
+            Protocol::Vmess | Protocol::Trojan | Protocol::Shadowsocks => true,
+            _ => false,
+        };
+        if mux_ok {
+            out["multiplex"] = json!({
+                "enabled": true,
+                "protocol": settings.mux_protocol,
+                "max_connections": settings.mux_max_connections,
+                "min_streams": 4,
+                "padding": settings.mux_padding
+            });
+        }
+    }
+
     out
 }
 
@@ -1043,13 +1668,18 @@ fn sni_or_address(server: &VlessServer) -> String {
     }
 }
 
-/// Build a sing-box `tls` object honouring insecure/alpn/uTLS settings.
-fn tls_block(server: &VlessServer, include_reality: bool, include_utls: bool) -> Value {
+/// Build a sing-box `tls` object honouring insecure/alpn/uTLS settings + fingerprint normalization.
+fn tls_block(
+    server: &VlessServer,
+    settings: &AppSettings,
+    include_reality: bool,
+    include_utls: bool,
+) -> Value {
     let mut tls = json!({
         "enabled": true,
         "server_name": sni_or_address(server),
     });
-    if server.tls_insecure {
+    if server.tls_insecure || settings.global_allow_insecure {
         tls["insecure"] = json!(true);
     }
     if !server.alpn.trim().is_empty() {
@@ -1063,7 +1693,8 @@ fn tls_block(server: &VlessServer, include_reality: bool, include_utls: bool) ->
             tls["alpn"] = json!(alpn);
         }
     }
-    if include_reality && server.security == "reality" {
+    let is_reality = include_reality && server.security == "reality";
+    if is_reality {
         tls["reality"] = json!({
             "enabled": true,
             "public_key": server.reality_public_key,
@@ -1071,17 +1702,21 @@ fn tls_block(server: &VlessServer, include_reality: bool, include_utls: bool) ->
         });
     }
     if include_utls {
-        let fingerprint = if server.utls_fingerprint.trim().is_empty() {
-            "chrome"
-        } else {
-            server.utls_fingerprint.trim()
-        };
-        tls["utls"] = json!({ "enabled": true, "fingerprint": fingerprint });
+        if let Some(fp) =
+            normalize_utls_fingerprint(&server.utls_fingerprint, &settings.global_utls, is_reality)
+        {
+            tls["utls"] = json!({ "enabled": true, "fingerprint": fp });
+        }
+        // TLS ClientHello fragmentation (sing-box 1.12+ anti-DPI, TCP-based TLS only)
+        if settings.fragment_enabled {
+            tls["fragment"] = json!(true);
+            tls["fragment_fallback_delay"] = json!("500ms");
+        }
     }
     tls
 }
 
-fn generate_vless_outbound(server: &VlessServer) -> Value {
+fn generate_vless_outbound(server: &VlessServer, settings: &AppSettings) -> Value {
     let mut out = json!({
         "type": "vless",
         "server": server.address,
@@ -1091,11 +1726,11 @@ fn generate_vless_outbound(server: &VlessServer) -> Value {
     if !server.flow.is_empty() {
         out["flow"] = json!(server.flow);
     }
-    add_tls_and_transport(&mut out, server);
+    add_tls_and_transport(&mut out, server, settings);
     out
 }
 
-fn generate_vmess_outbound(server: &VlessServer) -> Value {
+fn generate_vmess_outbound(server: &VlessServer, settings: &AppSettings) -> Value {
     let mut out = json!({
         "type": "vmess",
         "server": server.address,
@@ -1108,7 +1743,7 @@ fn generate_vmess_outbound(server: &VlessServer) -> Value {
         },
         "alter_id": server.alter_id,
     });
-    add_tls_and_transport(&mut out, server);
+    add_tls_and_transport(&mut out, server, settings);
     out
 }
 
@@ -1129,14 +1764,14 @@ fn generate_ss_outbound(server: &VlessServer) -> Value {
     out
 }
 
-fn generate_trojan_outbound(server: &VlessServer) -> Value {
+fn generate_trojan_outbound(server: &VlessServer, settings: &AppSettings) -> Value {
     let mut out = json!({
         "type": "trojan",
         "server": server.address,
         "server_port": server.port,
         "password": server.uuid,
     });
-    out["tls"] = tls_block(server, false, true);
+    out["tls"] = tls_block(server, settings, false, true);
     add_transport(&mut out, server);
     out
 }
@@ -1161,7 +1796,7 @@ fn hy2_server_ports(server: &VlessServer) -> Vec<String> {
         .collect()
 }
 
-fn generate_hysteria2_outbound(server: &VlessServer) -> Value {
+fn generate_hysteria2_outbound(server: &VlessServer, settings: &AppSettings) -> Value {
     let ports = hy2_server_ports(server);
     let first_port = ports
         .first()
@@ -1169,7 +1804,7 @@ fn generate_hysteria2_outbound(server: &VlessServer) -> Value {
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(server.port);
 
-    let tls = tls_block(server, false, false);
+    let tls = tls_block(server, settings, false, false);
     let mut out = json!({
         "type": "hysteria2",
         "server": server.address,
@@ -1195,7 +1830,7 @@ fn generate_hysteria2_outbound(server: &VlessServer) -> Value {
     out
 }
 
-fn generate_tuic_outbound(server: &VlessServer) -> Value {
+fn generate_tuic_outbound(server: &VlessServer, settings: &AppSettings) -> Value {
     let cc = match server.tuic_congestion_control.trim().to_lowercase().as_str() {
         "cubic" => "cubic",
         "new_reno" => "new_reno",
@@ -1205,7 +1840,7 @@ fn generate_tuic_outbound(server: &VlessServer) -> Value {
         "quic" => "quic",
         _ => "native",
     };
-    let mut tls = tls_block(server, false, false);
+    let mut tls = tls_block(server, settings, false, false);
     if tls.get("alpn").is_none() {
         tls["alpn"] = json!(["h3"]);
     }
@@ -1297,9 +1932,9 @@ fn generate_wireguard_endpoint(server: &VlessServer, mtu: u16) -> Value {
     })
 }
 
-fn add_tls_and_transport(out: &mut Value, server: &VlessServer) {
+fn add_tls_and_transport(out: &mut Value, server: &VlessServer, settings: &AppSettings) {
     if server.security == "tls" || server.security == "reality" {
-        out["tls"] = tls_block(server, true, true);
+        out["tls"] = tls_block(server, settings, true, true);
     }
     add_transport(out, server);
 }
@@ -2247,6 +2882,49 @@ mod tests {
     }
 
     #[test]
+    fn utls_hellofirefox_120_is_normalized() {
+        let s = parse_vless_uri(
+            "vless://00000000-0000-0000-0000-000000000099@example.com:443?security=reality&pbk=BHE7F3MolBYNT1h6d1is6lXffF2KXqzbHlprp3rQQNY&sid=ab&sni=example.com&fp=hellofirefox_120#FF120",
+        )
+        .unwrap();
+        let cfg = generate_singbox_config(&s).unwrap();
+        assert_eq!(cfg["outbounds"][0]["tls"]["utls"]["fingerprint"], "firefox");
+
+        // Global override works too
+        let mut opts = GenerateOptions::default();
+        opts.settings.global_utls = "randomized".to_string();
+        let cfg2 = generate_singbox_config_with_options(&s, &opts).unwrap();
+        assert_eq!(cfg2["outbounds"][0]["tls"]["utls"]["fingerprint"], "randomized");
+    }
+
+    #[test]
+    fn fakeip_hosts_mux_fragment_and_urltest_group() {
+        let s = parse_vless_uri(
+            "vless://00000000-0000-0000-0000-000000000077@example.com:443?security=tls&type=ws&path=/ws&fp=hellofirefox_120#Main",
+        )
+        .unwrap();
+        let s2 = parse_vless_uri(
+            "vless://00000000-0000-0000-0000-000000000078@backup.example.com:443?security=tls&type=tcp#Backup",
+        )
+        .unwrap();
+        let mut opts = GenerateOptions::default();
+        opts.settings.connection_mode = "tun".to_string();
+        opts.settings.tun_stack = "mixed".to_string();
+        opts.settings.fakeip_enabled = true;
+        opts.settings.custom_hosts = "127.0.0.1 dev.local".to_string();
+        opts.settings.mux_enabled = true;
+        opts.settings.fragment_enabled = true;
+        opts.settings.group_strategy = "url-test".to_string();
+        opts.extra_servers = vec![s2];
+        let cfg = generate_singbox_config_with_options(&s, &opts).unwrap();
+        assert_eq!(cfg["inbounds"][0]["stack"], "mixed");
+        assert_eq!(cfg["experimental"]["cache_file"]["store_fakeip"], true);
+        assert_eq!(cfg["outbounds"][0]["type"], "urltest");
+        assert_eq!(cfg["outbounds"][1]["multiplex"]["enabled"], true);
+        assert_eq!(cfg["outbounds"][1]["tls"]["fragment"], true);
+    }
+
+    #[test]
     fn dump_sample_configs() {
         let dir = match std::env::var("VISION_DUMP_CONFIGS") {
             Ok(d) => d,
@@ -2255,12 +2933,12 @@ mod tests {
         let samples: Vec<(&str, &str, &str, &str)> = vec![
             (
                 "vless-proxy-ru",
-                "vless://00000000-0000-0000-0000-000000000001@127.0.0.1:443?security=reality&encryption=none&pbk=BHE7F3MolBYNT1h6d1is6lXffF2KXqzbHlprp3rQQNY&sid=ab12&sni=example.com&type=tcp&flow=xtls-rprx-vision#reality",
+                "vless://00000000-0000-0000-0000-000000000001@127.0.0.1:443?security=reality&encryption=none&pbk=BHE7F3MolBYNT1h6d1is6lXffF2KXqzbHlprp3rQQNY&sid=ab12&sni=example.com&type=tcp&flow=xtls-rprx-vision&fp=hellofirefox_120#reality",
                 "proxy",
                 "bypass-ru",
             ),
             (
-                "vless-tun-adblock",
+                "vless-tun-adblock-fakeip",
                 "vless://00000000-0000-0000-0000-000000000002@example.com:443?security=tls&type=ws&path=%2Fws&host=cdn.example.com#ws",
                 "tun",
                 "bypass-cn",
@@ -2273,7 +2951,7 @@ mod tests {
             ),
             (
                 "wireguard-proxy",
-                "wireguard://YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE%3D@198.51.100.1:51820?publickey=YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI%3D&address=10.0.0.2/32&reserved=1,2,3#wg",
+                "wireguard://YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE%3D@198.51.100.1:51820?publickey=YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI%3D&address=10.0.0.2/32&reserved=1,2,3&mtu=1280#wg",
                 "proxy",
                 "bypass-lan",
             ),
@@ -2290,7 +2968,21 @@ mod tests {
             let mut opts = GenerateOptions::default();
             opts.settings.connection_mode = mode.to_string();
             opts.settings.routing_mode = routing.to_string();
-            opts.settings.ad_block = name.contains("adblock");
+            if name.contains("fakeip") {
+                opts.settings.ad_block = true;
+                opts.settings.fakeip_enabled = true;
+                opts.settings.tun_stack = "mixed".to_string();
+                opts.settings.mux_enabled = true;
+                opts.settings.fragment_enabled = true;
+                opts.settings.custom_hosts = "127.0.0.1 dev.local".to_string();
+                opts.settings.per_app_mode = "bypass".to_string();
+                opts.settings.per_app_list = "steam.exe".to_string();
+                opts.settings.group_strategy = "url-test".to_string();
+                opts.extra_servers = vec![parse_proxy_uri(
+                    "vless://00000000-0000-0000-0000-000000000099@backup.example.com:443?security=tls&type=tcp#backup",
+                )
+                .unwrap()];
+            }
             opts.clash_api = Some(("127.0.0.1:19090".to_string(), "test".to_string()));
             let cfg = generate_singbox_config_with_options(&s, &opts).unwrap();
             let path = format!("{}/{}.json", dir.trim_end_matches('/'), name);

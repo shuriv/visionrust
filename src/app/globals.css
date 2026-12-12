@@ -153,6 +153,64 @@
   }
 }
 
+/* ============ Appearance Preferences (Font, Smoothing, Motion, Compact, Privacy) ============ */
+html[data-font="drabina"] body,
+html[data-font="drabina"] .font-body {
+  font-family: var(--font-drabina), var(--font-unbounded), serif;
+}
+html[data-font="drabina"] h1,
+html[data-font="drabina"] h2,
+html[data-font="drabina"] h3 {
+  font-family: var(--font-drabina), serif;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+html[data-font="system"] body,
+html[data-font="system"] h1,
+html[data-font="system"] h2,
+html[data-font="system"] h3,
+html[data-font="system"] .font-body {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+html[data-font="mono"] body,
+html[data-font="mono"] h1,
+html[data-font="mono"] h2,
+html[data-font="mono"] h3,
+html[data-font="mono"] .font-body {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html[data-font-smoothing="false"] {
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
+}
+
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-compact="true"] .vision-compact-row {
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
+}
+
+/* Privacy Mode — blurs IPs, domains, UUIDs, subscription URLs & logs safely for screenshots */
+.vision-sensitive {
+  transition: filter 160ms ease;
+}
+html[data-privacy="true"] .vision-sensitive {
+  filter: blur(6px);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* ============ Transitions.dev — Success check ============ */
 :root {
   --check-opacity-dur: 420ms;

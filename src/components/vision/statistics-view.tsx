@@ -29,6 +29,9 @@ import {
   Terminal,
   Copy,
   Search,
+  Cpu,
+  Network,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -47,7 +50,11 @@ import {
   getLogs,
   listenLogs,
   clearLogs,
+  getRuntimeMetrics,
+  getClashConnections,
+  closeClashConnection,
   type Session,
+  type ClashConnection,
 } from '@/lib/tauri-bridge'
 import { cn } from '@/lib/utils'
 import { Separator } from '@/components/ui/separator'
@@ -124,6 +131,12 @@ export function StatisticsView() {
   const { data: servers } = useQuery({
     queryKey: ['servers'],
     queryFn: listServers,
+  })
+
+  const { data: metrics } = useQuery({
+    queryKey: ['runtime-metrics'],
+    queryFn: getRuntimeMetrics,
+    refetchInterval: connState === 'connected' ? 2000 : false,
   })
 
   const sessions: Session[] = useMemo(
@@ -282,6 +295,18 @@ export function StatisticsView() {
                 <ArrowUp className="h-3.5 w-3.5" style={{ color: 'var(--chart-2)' }} />
                 {formatSpeed(upBps)}
               </span>
+              {metrics && metrics.memory_inuse_bytes > 0 && (
+                <span className="flex items-center gap-1 font-mono tabular-nums text-muted-foreground">
+                  <Cpu className="h-3.5 w-3.5" />
+                  {formatBytes(metrics.memory_inuse_bytes)}
+                </span>
+              )}
+              {metrics && (
+                <span className="flex items-center gap-1 font-mono tabular-nums text-muted-foreground">
+                  <Network className="h-3.5 w-3.5" />
+                  {metrics.active_connections}
+                </span>
+              )}
             </div>
           </div>
         ) : (
@@ -437,7 +462,7 @@ export function StatisticsView() {
         </div>
       )}
 
-      <LogPanel />
+      <DiagnosticsPanel isConnected={isConnected} />
     </div>
   )
 }
@@ -512,7 +537,183 @@ function ChartTooltip({
   )
 }
 
-function LogPanel() {
+function DiagnosticsPanel({ isConnected }: { isConnected: boolean }) {
+  const { t } = useT()
+  const [panelTab, setPanelTab] = useState<'logs' | 'packets'>('logs')
+
+  return (
+    <section className="glass-panel mt-4 rounded-2xl p-4 sm:p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="tablist"
+          className="inline-flex gap-1 rounded-xl border border-border bg-secondary/40 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'logs'}
+            onClick={() => setPanelTab('logs')}
+            className={cn(
+              'flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+              panelTab === 'logs'
+                ? 'bg-card text-vision shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            {t('statistics.logs')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'packets'}
+            onClick={() => setPanelTab('packets')}
+            className={cn(
+              'flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+              panelTab === 'packets'
+                ? 'bg-card text-vision shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Network className="h-3.5 w-3.5" />
+            {t('statistics.packetInspector')}
+          </button>
+        </div>
+      </div>
+
+      {panelTab === 'logs' ? <LogPanelInner /> : <PacketInspectorInner isConnected={isConnected} />}
+    </section>
+  )
+}
+
+function PacketInspectorInner({ isConnected }: { isConnected: boolean }) {
+  const { t } = useT()
+  const [search, setSearch] = useState('')
+
+  const { data: conns = [], refetch } = useQuery<ClashConnection[]>({
+    queryKey: ['clash-connections'],
+    queryFn: getClashConnections,
+    enabled: isConnected,
+    refetchInterval: isConnected ? 1500 : false,
+  })
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return conns
+    return conns.filter(
+      (c) =>
+        c.host.toLowerCase().includes(q) ||
+        c.dst_ip.toLowerCase().includes(q) ||
+        c.rule.toLowerCase().includes(q) ||
+        c.process.toLowerCase().includes(q) ||
+        c.chains.join(' ').toLowerCase().includes(q),
+    )
+  }, [conns, search])
+
+  async function handleClose(id?: string) {
+    await closeClashConnection(id)
+    void refetch()
+  }
+
+  return (
+    <div>
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="relative min-w-0 flex-1 sm:max-w-xs">
+          <Search
+            size={12}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('common.search')}
+            className="h-7 pl-7 text-xs"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            {filtered.length}
+          </span>
+          {conns.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleClose()}
+              className="rounded-lg bg-secondary px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-destructive"
+            >
+              {t('statistics.closeAllConns')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="vision-scroll h-64 overflow-y-auto rounded-xl border border-border bg-secondary/40 p-2 font-mono text-xs dark:bg-zinc-950">
+        {!isConnected || filtered.length === 0 ? (
+          <div className="flex h-full items-center justify-center px-4 text-center text-muted-foreground">
+            {t('statistics.noConnections')}
+          </div>
+        ) : (
+          <div className="space-y-1">
+            {filtered.map((c) => {
+              const target = c.host || c.dst_ip || '—'
+              const chain = c.chains[0] || 'direct'
+              return (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-card/70 px-2.5 py-1.5 dark:bg-white/[0.03]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded bg-vision/15 px-1 py-0.5 text-[10px] font-semibold uppercase text-vision">
+                        {c.network || 'tcp'}
+                      </span>
+                      <span className="vision-sensitive truncate text-foreground">
+                        {target}:{c.dst_port}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-muted-foreground">
+                      <span>{chain}</span>
+                      {c.rule && (
+                        <>
+                          <span>·</span>
+                          <span className="truncate">
+                            {c.rule}
+                            {c.rule_payload ? `(${c.rule_payload})` : ''}
+                          </span>
+                        </>
+                      )}
+                      {c.process && (
+                        <>
+                          <span>·</span>
+                          <span className="truncate">{c.process.split(/[\\/]/).pop()}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums">
+                    <span className="text-muted-foreground">
+                      ↓{formatBytesCompact(c.download)} ↑{formatBytesCompact(c.upload)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleClose(c.id)}
+                      className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-destructive"
+                      aria-label={t('common.close')}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function LogPanelInner() {
   const { t } = useT()
   const [logs, setLogs] = useState<string[]>([])
   const [filter, setFilter] = useState('')
@@ -589,31 +790,21 @@ function LogPanel() {
   }
 
   return (
-    <section className="glass-panel mt-4 rounded-2xl p-4 sm:p-5">
-      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-2">
-          <Terminal className="h-4 w-4 text-vision" />
-          <h2 className="text-sm font-semibold">{t('statistics.logs')}</h2>
-          {logs.length > 0 && (
-            <span className="font-mono text-xs tabular-nums text-muted-foreground">
-              ({visibleLogs.length})
-            </span>
-          )}
+    <div>
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="relative min-w-0 flex-1 sm:max-w-xs">
+          <Search
+            size={12}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder={t('statistics.logFilterPlaceholder')}
+            className="h-7 pl-7 text-xs"
+          />
         </div>
-
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative min-w-0 flex-1 sm:w-44 sm:flex-initial">
-            <Search
-              size={12}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder={t('statistics.logFilterPlaceholder')}
-              className="h-7 pl-7 text-xs"
-            />
-          </div>
           <button
             type="button"
             onClick={() => setAutoScroll((v) => !v)}
@@ -650,7 +841,7 @@ function LogPanel() {
 
       <div
         ref={scrollRef}
-        className="vision-scroll h-56 overflow-y-auto rounded-xl border border-border bg-secondary/50 p-3 font-mono text-xs leading-relaxed text-foreground dark:bg-zinc-950 dark:text-zinc-200"
+        className="vision-scroll vision-sensitive h-64 overflow-y-auto rounded-xl border border-border bg-secondary/50 p-3 font-mono text-xs leading-relaxed text-foreground dark:bg-zinc-950 dark:text-zinc-200"
       >
         {visibleLogs.length === 0 ? (
           <div className="flex h-full items-center justify-center text-center text-muted-foreground">
@@ -676,6 +867,6 @@ function LogPanel() {
           ))
         )}
       </div>
-    </section>
+    </div>
   )
 }

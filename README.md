@@ -4,7 +4,7 @@
 
 # Vision VPN
 
-**A fast, modern, multi-protocol VPN client for Windows, macOS, Linux, and Android — powered by sing-box.**
+**A fast, modern, multi-core VPN client for Windows, macOS, Linux, and Android — powered by sing-box, Xray-core, and Mihomo.**
 
 [![Latest release](https://img.shields.io/github/v/release/shuriv/visionrust?label=release&color=ff6333)](https://github.com/shuriv/visionrust/releases/latest)
 [![CI](https://github.com/shuriv/visionrust/actions/workflows/ci.yml/badge.svg)](https://github.com/shuriv/visionrust/actions/workflows/ci.yml)
@@ -13,7 +13,7 @@
 [![sing-box](https://img.shields.io/badge/sing--box-1.14.8-ff6333)](https://github.com/SagerNet/sing-box/releases/tag/v1.14.8)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`Tauri v2 (Rust)` · `sing-box 1.14.8` · `React 19 + Next.js` · `SQLite` · `Android VpnService`
+`Tauri v2 (Rust)` · `sing-box / Xray-core / Mihomo` · `React 19 + Next.js` · `SQLite` · `Android VpnService`
 
 </div>
 

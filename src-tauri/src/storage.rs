@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::{lookup_host, TcpStream};
 
 use crate::config::{
@@ -168,6 +168,11 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS app_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         );
         ",
     )
@@ -461,8 +466,39 @@ pub fn save_app_settings(
         .map_err(|e| e.to_string())?;
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::tray::refresh_tray(&app);
+    {
+        crate::tray::refresh_tray(&app);
+        crate::vpn::apply_global_hotkeys(&app, &settings);
+    }
     Ok(settings)
+}
+
+/// Get or generate a persistent stable device HWID stored locally in SQLite.
+pub fn get_or_create_hwid(app: &AppHandle) -> String {
+    let Some(db) = app.try_state::<DbState>() else {
+        return uuid::Uuid::new_v4().simple().to_string();
+    };
+    let Ok(conn) = db.0.lock() else {
+        return uuid::Uuid::new_v4().simple().to_string();
+    };
+    if let Ok(Some(existing)) = conn
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = 'device_hwid'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    {
+        if !existing.trim().is_empty() {
+            return existing;
+        }
+    }
+    let generated = uuid::Uuid::new_v4().simple().to_string();
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('device_hwid', ?1)",
+        params![generated],
+    );
+    generated
 }
 
 // ===========================================================================
@@ -724,14 +760,20 @@ pub fn preview_singbox_config(app: AppHandle, id: String) -> Result<String, Stri
         }
         kill_switch_override = Some(cfg.kill_switch);
     }
+    let core = settings.core_engine.clone();
     let opts = GenerateOptions {
         settings,
         clash_api: None,
         cache_db_path: None,
         android_tun_bridge: cfg!(target_os = "android"),
         kill_switch_override,
+        extra_servers: Vec::new(),
     };
-    let val = generate_singbox_config_with_options(&server, &opts)?;
+    let val = match core.as_str() {
+        "xray" => crate::cores::generate_xray_config(&server, &opts)?,
+        "mihomo" => crate::cores::generate_mihomo_config(&server, &opts)?,
+        _ => generate_singbox_config_with_options(&server, &opts)?,
+    };
     serde_json::to_string_pretty(&val).map_err(|e| e.to_string())
 }
 
@@ -746,11 +788,19 @@ pub struct ServerPingResult {
     pub error: Option<String>,
 }
 
-/// Measure network RTT to a server.
+/// Measure network RTT to a server respecting preferred IP family and timeout.
 /// For TCP-based protocols (VLESS/VMess/SS/Trojan), requires a full TCP handshake.
 /// For UDP/QUIC-based protocols (Hysteria2/TUIC/WireGuard), a TCP SYN-ACK OR immediate
 /// RST (`ConnectionRefused`) proves reachability and measures true round-trip time.
 pub async fn measure_server_latency(server: &VlessServer, timeout: Duration) -> Result<u64, String> {
+    measure_server_latency_with_pref(server, timeout, "auto").await
+}
+
+pub async fn measure_server_latency_with_pref(
+    server: &VlessServer,
+    timeout: Duration,
+    ip_preference: &str,
+) -> Result<u64, String> {
     let target = format!("{}:{}", server.address.trim(), server.port);
     let addrs: Vec<SocketAddr> = tokio::time::timeout(timeout, lookup_host(&target))
         .await
@@ -758,10 +808,22 @@ pub async fn measure_server_latency(server: &VlessServer, timeout: Duration) -> 
         .map_err(|e| format!("Cannot resolve {}: {}", server.address, e))?
         .collect();
 
-    let addr = addrs
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("Cannot resolve {}", server.address))?;
+    let addr = match ip_preference {
+        "ipv4_only" => addrs.into_iter().find(|a| a.is_ipv4()),
+        "ipv6_only" => addrs.into_iter().find(|a| a.is_ipv6()),
+        "prefer_ipv4" => addrs
+            .iter()
+            .copied()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.into_iter().next()),
+        "prefer_ipv6" => addrs
+            .iter()
+            .copied()
+            .find(|a| a.is_ipv6())
+            .or_else(|| addrs.into_iter().next()),
+        _ => addrs.into_iter().next(),
+    }
+    .ok_or_else(|| format!("Cannot resolve {} ({})", server.address, ip_preference))?;
 
     let is_udp_proto = matches!(
         server.protocol(),
@@ -777,6 +839,28 @@ pub async fn measure_server_latency(server: &VlessServer, timeout: Duration) -> 
         }
         Ok(Err(e)) => Err(format!("Connection failed: {}", e)),
         Err(_) => Err("Connection timed out".to_string()),
+    }
+}
+
+/// Real HTTP 204 URL-test through the active local proxy (used when `ping_method == "http"` on the connected server).
+async fn measure_http_url_test(test_url: &str, mixed_port: u16, timeout: Duration) -> Result<u64, String> {
+    let proxy_url = format!("http://127.0.0.1:{}", mixed_port);
+    let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(timeout)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    let resp = client
+        .get(test_url)
+        .send()
+        .await
+        .map_err(|e| format!("URL test failed: {}", e))?;
+    if resp.status().is_success() || resp.status().as_u16() == 204 {
+        Ok(started.elapsed().as_millis().max(1) as u64)
+    } else {
+        Err(format!("URL test HTTP {}", resp.status()))
     }
 }
 
@@ -801,7 +885,31 @@ pub fn update_server_pings_batch(app: &AppHandle, updates: &[(String, Option<i64
 #[tauri::command]
 pub async fn ping_server(app: AppHandle, id: String) -> Result<u64, String> {
     let server = get_server(&app, &id)?;
-    match measure_server_latency(&server, Duration::from_secs(3)).await {
+    let settings = load_app_settings(&app);
+    let timeout = Duration::from_millis(settings.ping_timeout_ms.clamp(500, 15000) as u64);
+
+    // If HTTP URL-test is selected AND this server is currently connected, measure real end-to-end 204 latency!
+    let connected_this = app
+        .try_state::<Mutex<crate::vpn::VpnState>>()
+        .and_then(|s| {
+            s.lock()
+                .ok()
+                .map(|v| v.active && v.server_id.as_deref() == Some(id.as_str()))
+        })
+        .unwrap_or(false);
+
+    let res = if settings.ping_method == "http" && connected_this {
+        match measure_http_url_test(&settings.ping_test_url, settings.mixed_port, timeout).await {
+            Ok(ms) => Ok(ms),
+            Err(_) => {
+                measure_server_latency_with_pref(&server, timeout, &settings.ip_preference).await
+            }
+        }
+    } else {
+        measure_server_latency_with_pref(&server, timeout, &settings.ip_preference).await
+    };
+
+    match res {
         Ok(ms) => {
             update_server_pings_batch(&app, &[(id, Some(ms as i64))]);
             Ok(ms)
@@ -817,19 +925,26 @@ pub async fn ping_server(app: AppHandle, id: String) -> Result<u64, String> {
 #[tauri::command]
 pub async fn ping_all_servers(app: AppHandle) -> Result<Vec<ServerPingResult>, String> {
     let servers = list_servers_internal(&app)?;
+    let settings = load_app_settings(&app);
+    let timeout = Duration::from_millis(settings.ping_timeout_ms.clamp(500, 15000) as u64);
+    let ip_pref = settings.ip_preference.clone();
+
     let results: Vec<ServerPingResult> = stream::iter(servers)
-        .map(|s| async move {
-            match measure_server_latency(&s, Duration::from_millis(2500)).await {
-                Ok(ms) => ServerPingResult {
-                    id: s.id,
-                    latency_ms: Some(ms),
-                    error: None,
-                },
-                Err(e) => ServerPingResult {
-                    id: s.id,
-                    latency_ms: None,
-                    error: Some(e),
-                },
+        .map(|s| {
+            let pref = ip_pref.clone();
+            async move {
+                match measure_server_latency_with_pref(&s, timeout, &pref).await {
+                    Ok(ms) => ServerPingResult {
+                        id: s.id,
+                        latency_ms: Some(ms),
+                        error: None,
+                    },
+                    Err(e) => ServerPingResult {
+                        id: s.id,
+                        latency_ms: None,
+                        error: Some(e),
+                    },
+                }
             }
         })
         .buffer_unordered(16)
@@ -1230,7 +1345,8 @@ pub fn import_bulk_uris(
     db: tauri::State<'_, DbState>,
     text: String,
 ) -> Result<SubscriptionResult, String> {
-    let _ = &app;
+    let settings = load_app_settings(&app);
+    let mut warnings: Vec<String> = Vec::new();
     let content = decode_subscription_payload(&text);
     let (parsed, mut failed, mut errors) = parse_payload_servers(&content);
 
@@ -1246,13 +1362,25 @@ pub fn import_bulk_uris(
         }
     }
 
+    let (valid, filtered_out) = filter_and_dedup_servers(
+        valid,
+        &settings.sub_filter_regex,
+        settings.sub_deduplicate,
+    );
+    if filtered_out > 0 {
+        warnings.push(format!(
+            "Filtered/deduplicated {} node(s) based on filter rules.",
+            filtered_out
+        ));
+    }
+
     if valid.is_empty() {
         return Ok(SubscriptionResult {
             imported: 0,
             failed,
             servers: vec![],
             errors,
-            warnings: vec![],
+            warnings,
             subscription: None,
         });
     }
@@ -1276,7 +1404,7 @@ pub fn import_bulk_uris(
         failed,
         servers: valid,
         errors,
-        warnings: vec![],
+        warnings,
         subscription: None,
     })
 }
@@ -1415,12 +1543,58 @@ pub fn delete_subscription(
     Ok(())
 }
 
+/// Apply user's regex exclusion filter and optional deduplication to parsed nodes.
+pub fn filter_and_dedup_servers(
+    servers: Vec<VlessServer>,
+    filter_regex: &str,
+    deduplicate: bool,
+) -> (Vec<VlessServer>, usize) {
+    let compiled_re = if !filter_regex.trim().is_empty() {
+        let pattern = if filter_regex.starts_with("(?") {
+            filter_regex.trim().to_string()
+        } else {
+            format!("(?i){}", filter_regex.trim())
+        };
+        regex::Regex::new(&pattern).ok()
+    } else {
+        None
+    };
+
+    let mut seen: HashSet<(String, String, u16, String)> = HashSet::new();
+    let mut kept = Vec::with_capacity(servers.len());
+    let mut skipped = 0usize;
+
+    for s in servers {
+        if let Some(re) = &compiled_re {
+            if re.is_match(&s.name) {
+                skipped += 1;
+                continue;
+            }
+        }
+        if deduplicate {
+            let key = (
+                s.protocol.to_lowercase(),
+                s.address.to_lowercase(),
+                s.port,
+                s.uuid.clone(),
+            );
+            if !seen.insert(key) {
+                skipped += 1;
+                continue;
+            }
+        }
+        kept.push(s);
+    }
+    (kept, skipped)
+}
+
 #[tauri::command]
 pub async fn import_subscription(
     app: AppHandle,
     url: String,
 ) -> Result<SubscriptionResult, String> {
     let mut warnings: Vec<String> = Vec::new();
+    let settings = load_app_settings(&app);
     let parsed_url = url::Url::parse(&url).map_err(|e| format!("Invalid subscription URL: {}", e))?;
     if parsed_url.scheme() == "http" {
         warnings.push(
@@ -1429,15 +1603,51 @@ pub async fn import_subscription(
         );
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("VisionVPN/2.0 v2rayNG/1.8.5")
-        .timeout(Duration::from_secs(30))
+    let ua = if settings.sub_user_agent.trim().is_empty() {
+        "VisionVPN/3.0 v2rayNG/1.8.5".to_string()
+    } else {
+        settings.sub_user_agent.trim().to_string()
+    };
+
+    let is_connected = app
+        .try_state::<Mutex<crate::vpn::VpnState>>()
+        .and_then(|s| s.lock().ok().map(|v| v.active))
+        .unwrap_or(false);
+
+    let mut client_builder = reqwest::Client::builder()
+        .user_agent(&ua)
+        .timeout(Duration::from_secs(30));
+
+    if settings.sub_via_proxy && is_connected && settings.connection_mode == "proxy" {
+        let proxy_url = format!("http://127.0.0.1:{}", settings.mixed_port);
+        if let Ok(p) = reqwest::Proxy::all(&proxy_url) {
+            client_builder = client_builder.proxy(p);
+        }
+    }
+
+    let client = client_builder
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
-    let mut response = client
-        .get(&url)
-        .header("Accept", "*/*")
+    let mut req = client.get(&url).header("Accept", "*/*");
+    if settings.send_hwid {
+        let hwid = get_or_create_hwid(&app);
+        let os_label = match std::env::consts::OS {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "linux" => "Linux",
+            "android" => "Android",
+            "ios" => "iOS",
+            other => other,
+        };
+        req = req
+            .header("x-hwid", &hwid)
+            .header("x-device-os", os_label)
+            .header("x-ver-os", std::env::consts::ARCH)
+            .header("x-device-model", "VisionVPN-3.0");
+    }
+
+    let mut response = req
         .send()
         .await
         .map_err(|e| format!("Failed to fetch subscription: {}", e))?;
@@ -1516,6 +1726,23 @@ pub async fn import_subscription(
             }
         }
     }
+
+    let (mut valid, filtered_out) = filter_and_dedup_servers(
+        valid,
+        &settings.sub_filter_regex,
+        settings.sub_deduplicate,
+    );
+    if filtered_out > 0 {
+        warnings.push(format!(
+            "Filtered/deduplicated {} node(s) based on subscription filter rules.",
+            filtered_out
+        ));
+    }
+    let valid = {
+        // Re-bind immutable for downstream code
+        let v = std::mem::take(&mut valid);
+        v
+    };
 
     if valid.is_empty() {
         return Ok(SubscriptionResult {
@@ -1637,12 +1864,403 @@ pub async fn refresh_all_subscriptions(app: AppHandle) -> Result<usize, String> 
     };
 
     let mut total_imported = 0usize;
+    let mut updated_subs = 0usize;
     for url in urls {
         if let Ok(res) = import_subscription(app.clone(), url).await {
             total_imported += res.imported;
+            updated_subs += 1;
         }
     }
+    let settings = load_app_settings(&app);
+    if settings.notify_on_sub_update && updated_subs > 0 {
+        let _ = app.emit(
+            "subscriptions-updated",
+            serde_json::json!({
+                "subscriptions": updated_subs,
+                "imported": total_imported
+            }),
+        );
+    }
     Ok(total_imported)
+}
+
+// ===========================================================================
+// Deep-Link / URL Scheme Parser (vision://, happ://, v2rayng://, sub://, proxy URIs)
+// ===========================================================================
+
+fn percent_decode_str(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn is_supported_deep_link(raw: &str) -> bool {
+    let lower = raw.trim().to_lowercase();
+    is_supported_proxy_uri(raw)
+        || lower.starts_with("vision://")
+        || lower.starts_with("happ://")
+        || lower.starts_with("v2rayng://")
+        || lower.starts_with("sub://")
+}
+
+/// Unwrap Incy/Happ/Vision/v2rayNG deep links into either a subscription HTTP(S) URL or a proxy URI.
+pub fn unwrap_deep_link_payload(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if is_supported_proxy_uri(trimmed)
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+    {
+        return Ok(trimmed.to_string());
+    }
+
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("sub://") {
+        let rest = &trimmed[6..];
+        if rest.starts_with("http://") || rest.starts_with("https://") {
+            return Ok(rest.to_string());
+        }
+        if let Ok(bytes) = b64_decode_flexible(rest) {
+            if let Ok(decoded) = String::from_utf8(bytes) {
+                return Ok(decoded.trim().to_string());
+            }
+        }
+        return Ok(rest.to_string());
+    }
+
+    if lower.starts_with("vision://")
+        || lower.starts_with("happ://")
+        || lower.starts_with("v2rayng://")
+    {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            for (k, v) in parsed.query_pairs() {
+                if k == "url" || k == "sub" || k == "config" || k == "link" {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        return Ok(val.to_string());
+                    }
+                }
+            }
+            // Support happ://add/<url> or vision://add/<url> or vision://sub/<url>
+            let after_scheme = trimmed
+                .split_once("://")
+                .map(|(_, r)| r)
+                .unwrap_or("");
+            for prefix in ["add/", "sub/", "import/", "install-config/", "install-sub/"] {
+                if let Some(rest) = after_scheme.strip_prefix(prefix) {
+                    let decoded = percent_decode_str(rest);
+                    if !decoded.trim().is_empty() {
+                        return Ok(decoded.trim().to_string());
+                    }
+                }
+            }
+            // Fallback: check if path/host is base64-encoded subscription URL
+            if let Ok(bytes) = b64_decode_flexible(after_scheme.trim_matches('/')) {
+                if let Ok(decoded) = String::from_utf8(bytes) {
+                    if decoded.contains("://") {
+                        return Ok(decoded.trim().to_string());
+                    }
+                }
+            }
+        }
+        return Err(format!("Unsupported or empty deep link: {}", trimmed));
+    }
+
+    Err("Unrecognized URI or deep-link scheme".to_string())
+}
+
+#[tauri::command]
+pub async fn import_deep_link(app: AppHandle, uri: String) -> Result<SubscriptionResult, String> {
+    let payload = unwrap_deep_link_payload(&uri)?;
+    if payload.starts_with("https://") || payload.starts_with("http://") {
+        import_subscription(app, payload).await
+    } else {
+        let db = app
+            .try_state::<DbState>()
+            .ok_or("Database is not initialized")?;
+        import_bulk_uris(app.clone(), db, payload)
+    }
+}
+
+// ===========================================================================
+// Full Backup / Restore & WebDAV Cloud Sync
+// ===========================================================================
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct FullBackup {
+    pub version: String,
+    pub exported_at: String,
+    pub settings: AppSettings,
+    pub subscriptions: Vec<SubscriptionInfo>,
+    pub servers: Vec<VlessServer>,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct RestoreResult {
+    pub servers_restored: usize,
+    pub subscriptions_restored: usize,
+}
+
+#[tauri::command]
+pub fn export_full_backup(app: AppHandle) -> Result<String, String> {
+    let settings = load_app_settings(&app);
+    let servers = list_servers_internal(&app)?;
+    let subscriptions = {
+        let db = app
+            .try_state::<DbState>()
+            .ok_or("Database is not initialized")?;
+        list_subscriptions(db)?
+    };
+    let backup = FullBackup {
+        version: "3.0.0".to_string(),
+        exported_at: chrono::Utc::now().to_rfc3339(),
+        settings,
+        subscriptions,
+        servers,
+    };
+    serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn import_full_backup(app: AppHandle, json: String) -> Result<RestoreResult, String> {
+    let mut backup: FullBackup =
+        serde_json::from_str(&json).map_err(|e| format!("Invalid backup JSON: {}", e))?;
+    backup.settings.normalize();
+
+    let db = app
+        .try_state::<DbState>()
+        .ok_or("Database is not initialized")?;
+
+    let mut servers_restored = 0usize;
+    let mut subscriptions_restored = 0usize;
+    {
+        let mut conn = db.0.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        let serialized = serde_json::to_string(&backup.settings).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO app_settings (id, json) VALUES (1, ?1) \
+             ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+            params![serialized],
+        )
+        .map_err(|e| e.to_string())?;
+
+        for sub in &backup.subscriptions {
+            tx.execute(
+                "INSERT INTO subscriptions (url, name, upload_bytes, download_bytes, total_bytes, \
+                 expire_at, update_interval_hours, web_page_url, announce, last_updated) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                 ON CONFLICT(url) DO UPDATE SET name=excluded.name, upload_bytes=excluded.upload_bytes, \
+                 download_bytes=excluded.download_bytes, total_bytes=excluded.total_bytes, \
+                 expire_at=excluded.expire_at, update_interval_hours=excluded.update_interval_hours, \
+                 web_page_url=excluded.web_page_url, announce=excluded.announce, \
+                 last_updated=excluded.last_updated",
+                params![
+                    sub.url,
+                    sub.name,
+                    sub.upload_bytes,
+                    sub.download_bytes,
+                    sub.total_bytes,
+                    sub.expire_at,
+                    sub.update_interval_hours,
+                    sub.web_page_url,
+                    sub.announce,
+                    sub.last_updated
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            subscriptions_restored += 1;
+        }
+
+        let mut first_id: Option<String> = None;
+        for mut srv in backup.servers {
+            srv.normalize();
+            if srv.validate().is_ok() {
+                if first_id.is_none() {
+                    first_id = Some(srv.id.clone());
+                }
+                upsert_server(&tx, &srv)?;
+                servers_restored += 1;
+            }
+        }
+        if let Some(fid) = first_id {
+            ensure_any_active(&tx, &fid)?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        crate::tray::refresh_tray(&app);
+        crate::vpn::apply_global_hotkeys(&app, &backup.settings);
+    }
+
+    Ok(RestoreResult {
+        servers_restored,
+        subscriptions_restored,
+    })
+}
+
+fn webdav_target_url(base: &str) -> Result<String, String> {
+    let trimmed = base.trim();
+    if trimmed.is_empty() {
+        return Err("WebDAV URL is empty. Configure WebDAV URL in Settings -> System.".to_string());
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("WebDAV URL must start with https:// or http://".to_string());
+    }
+    if trimmed.ends_with(".json") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{}/vision-backup.json", trimmed.trim_end_matches('/')))
+    }
+}
+
+#[tauri::command]
+pub async fn webdav_sync_push(app: AppHandle) -> Result<String, String> {
+    let settings = load_app_settings(&app);
+    let url = webdav_target_url(&settings.webdav_url)?;
+    let payload = export_full_backup(app.clone())?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("VisionVPN/3.0")
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut req = client
+        .put(&url)
+        .header("Content-Type", "application/json")
+        .body(payload);
+    if !settings.webdav_username.trim().is_empty() {
+        req = req.basic_auth(
+            settings.webdav_username.trim(),
+            Some(settings.webdav_password.as_str()),
+        );
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("WebDAV upload failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("WebDAV server returned HTTP {}", resp.status()));
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn webdav_sync_pull(app: AppHandle) -> Result<RestoreResult, String> {
+    let settings = load_app_settings(&app);
+    let url = webdav_target_url(&settings.webdav_url)?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("VisionVPN/3.0")
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut req = client.get(&url);
+    if !settings.webdav_username.trim().is_empty() {
+        req = req.basic_auth(
+            settings.webdav_username.trim(),
+            Some(settings.webdav_password.as_str()),
+        );
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("WebDAV download failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("WebDAV server returned HTTP {}", resp.status()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading WebDAV response: {}", e))?;
+    import_full_backup(app, body)
+}
+
+// ===========================================================================
+// DNS Cache Clear & Geo Rule-Sets Refresh
+// ===========================================================================
+
+#[tauri::command]
+pub async fn clear_dns_cache(app: AppHandle) -> Result<String, String> {
+    let mut actions: Vec<String> = Vec::new();
+
+    // Flush active Clash API FakeIP cache if connected
+    let clash_info = app
+        .try_state::<Mutex<crate::vpn::VpnState>>()
+        .and_then(|s| {
+            s.lock().ok().and_then(|v| {
+                if v.active {
+                    v.clash_addr
+                        .clone()
+                        .zip(v.clash_secret.clone())
+                } else {
+                    None
+                }
+            })
+        });
+    if let Some((addr, secret)) = clash_info {
+        if let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+        {
+            let _ = client
+                .post(format!("http://{}/cache/fakeip/flush", addr))
+                .header("Authorization", format!("Bearer {}", secret))
+                .send()
+                .await;
+            actions.push("Flushed FakeIP memory cache".to_string());
+        }
+    }
+
+    if let Ok(dir) = crate::vpn::config_dir(&app) {
+        for fname in ["cache.db", "cache.db-wal", "cache.db-shm"] {
+            let p = dir.join(fname);
+            if p.exists() && std::fs::remove_file(&p).is_ok() {
+                actions.push(format!("Removed {}", fname));
+            }
+        }
+    }
+
+    if actions.is_empty() {
+        Ok("DNS cache is already clean.".to_string())
+    } else {
+        Ok(actions.join("; "))
+    }
+}
+
+#[tauri::command]
+pub async fn refresh_geo_rulesets(app: AppHandle) -> Result<String, String> {
+    let res = clear_dns_cache(app.clone()).await?;
+    let active_id = app
+        .try_state::<Mutex<crate::vpn::VpnState>>()
+        .and_then(|s| {
+            s.lock()
+                .ok()
+                .and_then(|v| if v.active { v.server_id.clone() } else { None })
+        });
+    if let Some(sid) = active_id {
+        let _ = crate::vpn::connect_internal(app, sid).await;
+        return Ok("GeoIP/Geosite rule-set cache cleared and tunnel reconnected.".to_string());
+    }
+    Ok(format!("Rule-set cache reset ({}). Fresh bases will download on next connect.", res))
 }
 
 fn parse_payload_servers(content: &str) -> (Vec<VlessServer>, usize, Vec<String>) {
@@ -2054,5 +2672,31 @@ mod tests {
             "Vision Pro"
         );
         assert_eq!(parse_profile_title("My Panel"), "My Panel");
+    }
+
+    #[test]
+    fn deep_link_unwrapping_and_node_filtering() {
+        assert_eq!(
+            unwrap_deep_link_payload("vision://install-config?url=https%3A%2F%2Fsub.example.com%2Fabc").unwrap(),
+            "https://sub.example.com/abc"
+        );
+        assert_eq!(
+            unwrap_deep_link_payload("happ://add/https://sub.example.com/xyz").unwrap(),
+            "https://sub.example.com/xyz"
+        );
+        assert_eq!(
+            unwrap_deep_link_payload("sub://aHR0cHM6Ly9zdWIuZXhhbXBsZS5jb20vZGVm").unwrap(),
+            "https://sub.example.com/def"
+        );
+
+        let mut s1 = parse_proxy_uri("vless://00000000-0000-0000-0000-000000000001@1.1.1.1:443?security=tls#DE Frankfurt").unwrap();
+        let mut s2 = parse_proxy_uri("vless://00000000-0000-0000-0000-000000000002@2.2.2.2:443?security=tls#Осталось 5 дней").unwrap();
+        let mut s3 = parse_proxy_uri("vless://00000000-0000-0000-0000-000000000001@1.1.1.1:443?security=tls#DE Frankfurt Duplicate").unwrap();
+        s1.normalize();
+        s2.normalize();
+        s3.normalize();
+        let (kept, skipped) = filter_and_dedup_servers(vec![s1, s2, s3], "осталось|тг канал", true);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(skipped, 2);
     }
 }

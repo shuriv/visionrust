@@ -62,45 +62,224 @@ export interface VlessServer {
 }
 
 export interface AppSettings {
+  core_engine: 'sing-box' | 'xray' | 'mihomo'
   connection_mode: 'proxy' | 'tun'
   mixed_port: number
+  tun_stack: 'system' | 'gvisor' | 'mixed'
+  auto_detect_interface: boolean
   routing_mode: 'bypass-lan' | 'global' | 'bypass-ru' | 'bypass-cn'
   dns_servers: string
+  remote_dns: string
+  direct_dns: string
+  bootstrap_dns: string
+  fakeip_enabled: boolean
+  dns_hijack: boolean
+  dns_cache_enabled: boolean
+  custom_hosts: string
+  domain_strategy: 'AsIs' | 'IPIfNonMatch' | 'IPOnDemand'
+  ip_preference: 'auto' | 'prefer_ipv4' | 'prefer_ipv6' | 'ipv4_only' | 'ipv6_only'
+  geo_source: 'sagernet' | 'loyalsoldier' | 'runetfreedom'
+  geo_auto_update: boolean
   ad_block: boolean
   ipv6_enabled: boolean
   kill_switch: boolean
   mtu: number
+  sniffing: boolean
+  mux_enabled: boolean
+  mux_protocol: 'h2mux' | 'smux' | 'yamux'
+  mux_max_connections: number
+  mux_padding: boolean
+  fragment_enabled: boolean
+  fragment_length: string
+  fragment_interval: string
+  global_utls:
+    | 'auto'
+    | 'chrome'
+    | 'firefox'
+    | 'safari'
+    | 'edge'
+    | 'ios'
+    | 'android'
+    | 'randomized'
+    | 'random'
+    | 'none'
+  global_allow_insecure: boolean
+  per_app_mode: 'all' | 'bypass' | 'only'
+  per_app_list: string
   log_level: 'debug' | 'info' | 'warn' | 'error'
   minimize_to_tray: boolean
   start_minimized: boolean
   auto_connect: boolean
+  disconnect_on_sleep: boolean
   auto_switch: boolean
   auto_switch_interval_sec: number
   auto_switch_threshold_ms: number
+  group_strategy: 'manual' | 'url-test' | 'fallback' | 'load-balance'
   auto_update_subs: boolean
+  sub_update_interval_hours: number
+  notify_on_sub_update: boolean
+  send_hwid: boolean
+  sub_user_agent: string
+  sub_via_proxy: boolean
+  sub_filter_regex: string
+  sub_deduplicate: boolean
+  ping_on_startup: boolean
+  ping_method: 'http' | 'tcp'
+  ping_test_url: string
+  ping_timeout_ms: number
+  default_sort: 'default' | 'latency' | 'name' | 'protocol'
+  wifi_automation: boolean
+  trusted_wifi_ssids: string
+  hotkeys_enabled: boolean
+  hotkey_toggle_vpn: string
+  hotkey_switch_routing: string
+  hotkey_toggle_mode: string
+  webdav_url: string
+  webdav_username: string
+  webdav_password: string
+  ui_font: 'unbounded' | 'drabina' | 'system' | 'mono'
+  ui_scale: number
+  font_smoothing: boolean
+  hardware_acceleration: boolean
+  reduce_motion: boolean
+  compact_mode: boolean
+  privacy_mode: boolean
   custom_bypass_rules: string
   custom_proxy_rules: string
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  core_engine: 'sing-box',
   connection_mode: 'proxy',
   mixed_port: 2080,
+  tun_stack: 'system',
+  auto_detect_interface: true,
   routing_mode: 'bypass-lan',
   dns_servers: 'https://1.1.1.1/dns-query,1.1.1.1',
+  remote_dns: 'https://1.1.1.1/dns-query',
+  direct_dns: 'https://77.88.8.8/dns-query',
+  bootstrap_dns: '1.1.1.1',
+  fakeip_enabled: false,
+  dns_hijack: true,
+  dns_cache_enabled: true,
+  custom_hosts: '',
+  domain_strategy: 'IPIfNonMatch',
+  ip_preference: 'prefer_ipv4',
+  geo_source: 'sagernet',
+  geo_auto_update: true,
   ad_block: false,
   ipv6_enabled: false,
   kill_switch: true,
   mtu: 1420,
+  sniffing: true,
+  mux_enabled: false,
+  mux_protocol: 'h2mux',
+  mux_max_connections: 4,
+  mux_padding: true,
+  fragment_enabled: false,
+  fragment_length: '10-50',
+  fragment_interval: '10-30',
+  global_utls: 'auto',
+  global_allow_insecure: false,
+  per_app_mode: 'all',
+  per_app_list: '',
   log_level: 'info',
   minimize_to_tray: true,
   start_minimized: false,
   auto_connect: false,
+  disconnect_on_sleep: false,
   auto_switch: false,
   auto_switch_interval_sec: 60,
   auto_switch_threshold_ms: 450,
+  group_strategy: 'manual',
   auto_update_subs: true,
+  sub_update_interval_hours: 12,
+  notify_on_sub_update: true,
+  send_hwid: false,
+  sub_user_agent: 'VisionVPN/3.0 v2rayNG/1.8.5',
+  sub_via_proxy: false,
+  sub_filter_regex: '',
+  sub_deduplicate: true,
+  ping_on_startup: false,
+  ping_method: 'http',
+  ping_test_url: 'https://www.gstatic.com/generate_204',
+  ping_timeout_ms: 3000,
+  default_sort: 'default',
+  wifi_automation: false,
+  trusted_wifi_ssids: '',
+  hotkeys_enabled: true,
+  hotkey_toggle_vpn: 'CmdOrCtrl+Alt+V',
+  hotkey_switch_routing: 'CmdOrCtrl+Alt+R',
+  hotkey_toggle_mode: 'CmdOrCtrl+Alt+P',
+  webdav_url: '',
+  webdav_username: '',
+  webdav_password: '',
+  ui_font: 'unbounded',
+  ui_scale: 100,
+  font_smoothing: true,
+  hardware_acceleration: true,
+  reduce_motion: false,
+  compact_mode: false,
+  privacy_mode: false,
   custom_bypass_rules: '',
   custom_proxy_rules: '',
+}
+
+export interface CoreStatus {
+  core: 'sing-box' | 'xray' | 'mihomo' | string
+  name: string
+  installed: boolean
+  version: string | null
+  path: string | null
+  managed: boolean
+  supported_on_platform: boolean
+}
+
+export interface CoreUpdateInfo {
+  core: string
+  repo: string
+  latest_version: string
+  installed_version: string | null
+  update_available: boolean
+  download_url: string | null
+  asset_name: string | null
+  size_bytes: number
+  release_notes_url: string
+}
+
+export interface CoreDownloadResult {
+  core: string
+  version: string
+  path: string
+}
+
+export interface ClashConnection {
+  id: string
+  host: string
+  dst_ip: string
+  dst_port: string
+  src_ip: string
+  network: string
+  rule: string
+  rule_payload: string
+  chains: string[]
+  upload: number
+  download: number
+  start: string
+  process: string
+}
+
+export interface RuntimeMetrics {
+  core_engine: string
+  connected: boolean
+  memory_inuse_bytes: number
+  active_connections: number
+  wifi_ssid: string | null
+}
+
+export interface RestoreResult {
+  servers_restored: number
+  subscriptions_restored: number
 }
 
 export interface VpnStatus {
@@ -110,6 +289,7 @@ export interface VpnStatus {
   session_id: string | null
   connected_at: number | null
   connection_mode: string
+  core_engine?: string
   upload_bytes: number
   download_bytes: number
   up_bps: number
@@ -588,6 +768,202 @@ export async function listenImportUriRequested(
     return listen<string>('import-uri-requested', (e) => callback(e.payload))
   }
   return () => {}
+}
+
+export async function listenSubscriptionsUpdated(
+  callback: (payload: { subscriptions: number; imported: number }) => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<{ subscriptions: number; imported: number }>(
+      'subscriptions-updated',
+      (e) => callback(e.payload),
+    )
+  }
+  return () => {}
+}
+
+export async function listenSleepDisconnected(
+  callback: () => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen('vpn-sleep-disconnected', () => callback())
+  }
+  return () => {}
+}
+
+export async function listenWifiEvent(
+  callback: (payload: { action: 'connected' | 'disconnected'; ssid: string }) => void,
+): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<{ action: 'connected' | 'disconnected'; ssid: string }>(
+      'vpn-wifi-event',
+      (e) => callback(e.payload),
+    )
+  }
+  return () => {}
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Core, Clash API Inspector, Recovery, Deep Links & Sync
+// ---------------------------------------------------------------------------
+
+export async function getInstalledCores(): Promise<CoreStatus[]> {
+  if (isTauri) {
+    return invoke<CoreStatus[]>('get_installed_cores')
+  }
+  return [
+    {
+      core: 'sing-box',
+      name: 'sing-box',
+      installed: true,
+      version: '1.14.8',
+      path: null,
+      managed: false,
+      supported_on_platform: true,
+    },
+    {
+      core: 'xray',
+      name: 'Xray-core',
+      installed: false,
+      version: null,
+      path: null,
+      managed: false,
+      supported_on_platform: true,
+    },
+    {
+      core: 'mihomo',
+      name: 'Mihomo (Clash Meta)',
+      installed: false,
+      version: null,
+      path: null,
+      managed: false,
+      supported_on_platform: true,
+    },
+  ]
+}
+
+export async function checkCoreUpdates(core?: string): Promise<CoreUpdateInfo[]> {
+  if (isTauri) {
+    return invoke<CoreUpdateInfo[]>('check_core_updates', { core: core ?? null })
+  }
+  return []
+}
+
+export async function downloadCoreBinary(core: string): Promise<CoreDownloadResult> {
+  if (isTauri) {
+    return invoke<CoreDownloadResult>('download_core_binary', { core })
+  }
+  throw new Error('Core downloads require the Vision desktop app')
+}
+
+export async function getClashConnections(): Promise<ClashConnection[]> {
+  if (isTauri) {
+    return invoke<ClashConnection[]>('get_clash_connections')
+  }
+  return []
+}
+
+export async function closeClashConnection(id?: string): Promise<void> {
+  if (isTauri) {
+    await invoke('close_clash_connection', { id: id ?? null })
+  }
+}
+
+export async function getRuntimeMetrics(): Promise<RuntimeMetrics> {
+  if (isTauri) {
+    return invoke<RuntimeMetrics>('get_runtime_metrics')
+  }
+  return {
+    core_engine: 'sing-box',
+    connected: false,
+    memory_inuse_bytes: 0,
+    active_connections: 0,
+    wifi_ssid: null,
+  }
+}
+
+export async function resetNetwork(): Promise<string[]> {
+  if (isTauri) {
+    return invoke<string[]>('reset_network')
+  }
+  return ['Browser preview: network reset is a desktop command']
+}
+
+export async function getCurrentWifiSsid(): Promise<string | null> {
+  if (isTauri) {
+    return invoke<string | null>('get_current_wifi_ssid')
+  }
+  return null
+}
+
+export async function registerUrlSchemes(): Promise<string[]> {
+  if (isTauri) {
+    return invoke<string[]>('register_url_schemes')
+  }
+  return ['vision://', 'happ://', 'vless://']
+}
+
+export async function takePendingDeepLink(): Promise<string | null> {
+  if (isTauri) {
+    return invoke<string | null>('take_pending_deep_link')
+  }
+  return null
+}
+
+export async function importDeepLink(uri: string): Promise<SubscriptionResult> {
+  if (isTauri) {
+    return invoke<SubscriptionResult>('import_deep_link', { uri })
+  }
+  return importBulkUris(uri)
+}
+
+export async function clearDnsCache(): Promise<string> {
+  if (isTauri) {
+    return invoke<string>('clear_dns_cache')
+  }
+  return 'DNS cache cleared'
+}
+
+export async function refreshGeoRulesets(): Promise<string> {
+  if (isTauri) {
+    return invoke<string>('refresh_geo_rulesets')
+  }
+  return 'Geo rule-sets reset'
+}
+
+export async function exportFullBackup(): Promise<string> {
+  if (isTauri) {
+    return invoke<string>('export_full_backup')
+  }
+  const [settings, servers] = await Promise.all([getAppSettings(), listServers()])
+  return JSON.stringify(
+    { version: '3.0.0', exported_at: new Date().toISOString(), settings, subscriptions: [], servers },
+    null,
+    2,
+  )
+}
+
+export async function importFullBackup(json: string): Promise<RestoreResult> {
+  if (isTauri) {
+    return invoke<RestoreResult>('import_full_backup', { json })
+  }
+  const parsed = JSON.parse(json) as { settings?: AppSettings }
+  if (parsed.settings) await saveAppSettings({ ...DEFAULT_APP_SETTINGS, ...parsed.settings })
+  return { servers_restored: 0, subscriptions_restored: 0 }
+}
+
+export async function webdavSyncPush(): Promise<string> {
+  if (isTauri) {
+    return invoke<string>('webdav_sync_push')
+  }
+  throw new Error('WebDAV sync requires the Vision app')
+}
+
+export async function webdavSyncPull(): Promise<RestoreResult> {
+  if (isTauri) {
+    return invoke<RestoreResult>('webdav_sync_pull')
+  }
+  throw new Error('WebDAV sync requires the Vision app')
 }
 
 // ---------------------------------------------------------------------------

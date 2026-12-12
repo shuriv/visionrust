@@ -38,13 +38,12 @@ jobs:
           Modern multi-protocol VPN client powered by **sing-box ${SING_BOX_VERSION}**.
 
           ### Highlights
-          - **7 protocols:** VLESS (TLS / REALITY / XTLS-Vision), VMess, Shadowsocks, Trojan, Hysteria2, TUIC v5, WireGuard
-          - **System Proxy & TUN modes:** works out of the box without Administrator/root rights in System Proxy mode, or switch to TUN for full-device UDP/game routing
-          - **System Tray & Autostart:** minimize to tray on close, start minimized, native OS autostart, single-instance focus restore, and quick server/mode/routing switching from the tray
-          - **Auto-Switch Fastest Server:** parallel latency probing, one-click fastest connect, and automatic background failover/switching
-          - **Real-Time Traffic & IP Check:** Clash API streaming speeds, real session byte accounting in SQLite, and Exit IP + country verification
-          - **Subscriptions & QR Share:** quota progress bars, expiry dates, bulk import, inline QR codes, and sing-box JSON preview
-          - **Routing & Privacy:** Bypass LAN, Bypass RU, Bypass CN, Global, Ad & Tracker blocking, Custom Split Rules, and IPv6 toggle
+          - **Multi-Core Engine & GitHub Updater:** Switch between **sing-box**, **Xray-core**, and **Mihomo (Clash Meta)** directly in Settings, with built-in GitHub Releases checker & automatic binary installer
+          - **7 Modern Protocols & Anti-DPI:** VLESS (TLS / REALITY / XTLS-Vision), VMess, Shadowsocks, Trojan, Hysteria2, TUIC v5, WireGuard + Multiplexing (Mux), Protocol Sniffing, TLS Fragmentation, Global uTLS Fingerprint (fixes \`hellofirefox_120\` & Xray aliases), and Per-App Split Tunneling (Desktop + Android)
+          - **Advanced DNS & Routing:** Split DNS (Remote / Direct / Bootstrap) over DoH, DoT, DoQ & UDP, FakeIP mode, DNS Hijack, Local \`hosts\`, DNS Cache clear, Domain Strategy (\`AsIs\` / \`IPIfNonMatch\` / \`IPOnDemand\`), and selectable GeoIP/Geosite sources (SagerNet / Loyalsoldier / RuNetFreedom)
+          - **Appearance & Privacy:** Font switcher (including classic **Drabina**), UI scale (85%–120%), font smoothing, hardware acceleration toggle, reduce motion, compact density, Privacy Mode (blur sensitive data), and crisp SVG country flags
+          - **Subscriptions, URL Schemes & Automation:** Custom User-Agent, HWID headers, proxy fetch, regex node filter & deduplication, server group auto-select (\`url-test\` / \`fallback\` / \`load-balance\`), deep links (\`vision://\`, \`happ://\`, \`v2rayng://\`, \`vless://\`), Wi-Fi Trusted Networks, Disconnect on Sleep, and Global Hotkeys
+          - **Diagnostics & Recovery:** Live RAM monitor, Clash API Packet / Connections Inspector, one-click **Fix Network (Reset Proxy & DNS)**, Full JSON Backup/Restore, and WebDAV Cloud Sync
 
           ### Downloads
           - **Windows:** \`*_x64-setup.exe\` (NSIS) or \`*_x64_en-US.msi\`
